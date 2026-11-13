@@ -123,8 +123,9 @@ describe('usePhases', () => {
       })
       .mockResolvedValueOnce({ isSuccess: false, errorMessage: 'Failed' });
 
+    const mockPlayErrorSound = jest.fn();
     const { result } = renderHook(() =>
-      usePhases('initial', 'model', mockPlayLlmSound, mockGenerateApi)
+      usePhases('initial', 'model', mockPlayLlmSound, mockGenerateApi, mockPlayErrorSound)
     );
 
     await act(async () => {
@@ -136,6 +137,9 @@ describe('usePhases', () => {
     });
 
     expect(mockGenerateApi).toHaveBeenCalledTimes(2);
+    // success sound for the phase that passed, error sound for the one that failed
+    expect(mockPlayLlmSound).toHaveBeenCalledTimes(1);
+    expect(mockPlayErrorSound).toHaveBeenCalledTimes(1);
     consoleLogSpy.mockRestore();
   });
 

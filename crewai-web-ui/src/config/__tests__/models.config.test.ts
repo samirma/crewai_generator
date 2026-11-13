@@ -1,4 +1,4 @@
-import { getAllModels, getModelConfig, localServerConfigs } from '../models.config';
+import { codexModels, getAllModels, getModelConfig, localServerConfigs } from '../models.config';
 
 // Mock global fetch
 global.fetch = jest.fn();
@@ -22,7 +22,7 @@ describe('getAllModels', () => {
                     })
                 });
             }
-            if (url.includes('8001')) {
+            if (url.includes('8000')) {
                 return Promise.resolve({
                     ok: true,
                     json: () => Promise.resolve({
@@ -49,6 +49,14 @@ describe('getAllModels', () => {
         expect(models).toEqual(expect.arrayContaining([
             expect.objectContaining({ id: 'local_gpt-4-local', name: '(Local) gpt-4-local' })
         ]));
+
+        // Check every curated ChatGPT Codex model is offered, without a network listing call
+        for (const { model } of codexModels) {
+            expect(models).toEqual(expect.arrayContaining([
+                expect.objectContaining({ id: `openai_${model}`, apiType: 'codex-responses' })
+            ]));
+        }
+        expect((global.fetch as jest.Mock).mock.calls.some(([url]) => String(url).includes('chatgpt.com'))).toBe(false);
     });
 
     it('should handle local server failure gracefully', async () => {
@@ -62,7 +70,7 @@ describe('getAllModels', () => {
                     })
                 });
             }
-            if (url.includes('8001')) {
+            if (url.includes('8000')) {
                 return Promise.reject(new Error('Connection refused'));
             }
             return Promise.reject(new Error('Unknown URL'));
@@ -132,7 +140,7 @@ describe('getModelConfig', () => {
     it('should resolve local server model config from prefix', async () => {
         const config = await getModelConfig('local_gpt-4-local');
         expect(config).toBeDefined();
-        expect(config?.baseURL).toBe('http://localhost:8001/v1');
+        expect(config?.baseURL).toBe('http://localhost:8000/v1');
         expect(config?.model).toBe('gpt-4-local');
         expect(config?.name).toContain('(Local)');
         expect(global.fetch).not.toHaveBeenCalled();
@@ -144,6 +152,18 @@ describe('getModelConfig', () => {
         expect(config?.baseURL).toBe('http://localhost:1234/v1');
         expect(config?.model).toBe('llama3');
         expect(config?.name).toContain('(ML Studio)');
+        expect(global.fetch).not.toHaveBeenCalled();
+    });
+
+    it('should resolve ChatGPT Codex model config from openai_ prefix', async () => {
+        const config = await getModelConfig('openai_gpt-6.1-sol');
+        expect(config).toMatchObject({
+            model: 'gpt-6.1-sol',
+            name: 'OpenAI - GPT-6.1 Sol (ChatGPT)',
+            baseURL: 'https://chatgpt.com/backend-api/codex',
+            apiType: 'codex-responses',
+            accountIdEnv: 'OPENAI_CHATGPT_ACCOUNT_ID',
+        });
         expect(global.fetch).not.toHaveBeenCalled();
     });
 

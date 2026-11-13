@@ -24,36 +24,28 @@ export const staticModels: ModelConfig[] = [
     baseURL: "https://integrate.api.nvidia.com/v1",
     maxOutputTokens: 16384,
   },
-  // OpenAI via the ChatGPT Codex backend (OAuth access token from a ChatGPT
-  // login, e.g. opencode's auth.json — NOT a platform API key).
-  {
-    id: "openai_gpt-5.6-terra",
-    name: "OpenAI - GPT 5.6 Terra (ChatGPT)",
-    model: "gpt-5.6-terra",
-    timeout: 600,
-    apiKey: "OPENAI_CHATGPT_ACCESS_TOKEN",
-    baseURL: "https://chatgpt.com/backend-api/codex",
-    apiType: "codex-responses",
-    accountIdEnv: "OPENAI_CHATGPT_ACCOUNT_ID",
-  },
-  {
-    id: "openai_gpt-5.6-luna",
-    name: "OpenAI - GPT 5.6 Luna (ChatGPT)",
-    model: "gpt-5.6-luna",
-    timeout: 600,
-    apiKey: "OPENAI_CHATGPT_ACCESS_TOKEN",
-    baseURL: "https://chatgpt.com/backend-api/codex",
-    apiType: "codex-responses",
-    accountIdEnv: "OPENAI_CHATGPT_ACCOUNT_ID",
-  },
 ];
 
 const CODEX_BASE_URL = "https://chatgpt.com/backend-api/codex";
 
+// Models accepted by the ChatGPT Codex backend for a ChatGPT (OAuth) login, as
+// listed by `opencode models openai` and checked against /responses on
+// 2026-11-11. Only the GPT-6.1 family is offered. Also accepted by the backend
+// but not offered: gpt-6-sol/luna/astra and gpt-5.6-sol/terra/luna. Excluded:
+// opencode's "-fast"/"-ultrafast" entries (aliases that only set
+// service_tier=priority) and gpt-5.3-codex-spark / gpt-5.4* / gpt-5.5, which the
+// backend rejects for ChatGPT accounts. The backend's own /models endpoint does
+// not list these, so the list is maintained here.
+export const codexModels: { model: string; name: string }[] = [
+  { model: "gpt-6.1-sol", name: "GPT-6.1 Sol" },
+  { model: "gpt-6.1-terra", name: "GPT-6.1 Terra" },
+];
+
 function codexModelConfig(modelId: string): ModelConfig {
+  const known = codexModels.find(m => m.model === modelId);
   return {
     id: `openai_${modelId}`,
-    name: `OpenAI - ${modelId} (ChatGPT)`,
+    name: `OpenAI - ${known?.name ?? modelId} (ChatGPT)`,
     model: modelId,
     timeout: 600,
     apiKey: "OPENAI_CHATGPT_ACCESS_TOKEN",
@@ -82,7 +74,7 @@ export const localServerConfigs: LocalServerConfig[] = [
   {
     id: 'local',
     name: 'Local',
-    baseURL: 'http://localhost:8001/v1',
+    baseURL: 'http://localhost:8000/v1',
     apiKey: 'LOCAL_API_KEY',
     timeout: 600,
   },
@@ -140,38 +132,7 @@ export async function getAllModels(): Promise<ModelConfig[]> {
   const localModelsArrays = await Promise.all(localModelsPromises);
   const localModels = localModelsArrays.flat();
 
-  // ChatGPT Codex backend: list available OpenAI models when OAuth env vars are
-  // present. Fails silently (static entries remain) when absent or unsupported.
-  let codexModels: ModelConfig[] = [];
-  const codexToken = process.env.OPENAI_CHATGPT_ACCESS_TOKEN;
-  const codexAccountId = process.env.OPENAI_CHATGPT_ACCOUNT_ID;
-  if (codexToken && codexAccountId) {
-    try {
-      const response = await fetch(`${CODEX_BASE_URL}/models`, {
-        headers: {
-          Authorization: `Bearer ${codexToken}`,
-          'ChatGPT-Account-Id': codexAccountId,
-          'OpenAI-Beta': 'responses=experimental',
-        },
-      });
-      if (response.ok) {
-        const data = await response.json();
-        const list = data.data || data.models || data;
-        if (Array.isArray(list)) {
-          codexModels = list
-            .map((m: any) => (typeof m === 'string' ? m : m.id || m.slug || m.model))
-            .filter((id: any): id is string => typeof id === 'string' && id.length > 0)
-            .map(codexModelConfig);
-        }
-      } else {
-        console.warn(`ChatGPT Codex model listing not available (HTTP ${response.status}).`);
-      }
-    } catch (error) {
-      console.warn('Failed to fetch ChatGPT Codex models:', error);
-    }
-  }
-
-  return [...staticModels, ...ollamaModels, ...localModels, ...codexModels];
+  return [...staticModels, ...ollamaModels, ...localModels, ...codexModels.map(m => codexModelConfig(m.model))];
 }
 
 export async function getModelConfig(modelId: string): Promise<ModelConfig | undefined> {

@@ -23,6 +23,7 @@ export default function Home() {
   const [error, setError] = useState<string>("");
   const [llmRequestDuration, setLlmRequestDuration] = useState<number | null>(null);
   const llmRequestFinishSoundRef = useRef<HTMLAudioElement | null>(null);
+  const llmRequestErrorSoundRef = useRef<HTMLAudioElement | null>(null);
   const [activeTab, setActiveTab] = useState<'generation' | 'execution'>('generation');
   const [runScriptAfterGeneration, setRunScriptAfterGeneration] = useState<boolean>(false);
   const [isLlmLoading, setIsLlmLoading] = useState<boolean>(false);
@@ -51,9 +52,13 @@ export default function Home() {
     streamlitUrl
   } = useExecution();
 
-  const playLlmSound = () => {
-    llmRequestFinishSoundRef.current?.play().catch(e => console.error("Error playing LLM sound:", e));
+  const playSound = (audio: HTMLAudioElement | null, label: string) => {
+    if (!audio) return;
+    audio.currentTime = 0; // restart if a previous play is still running (parallel phases)
+    audio.play().catch(e => console.error(`Error playing ${label} sound:`, e));
   };
+  const playLlmSound = () => playSound(llmRequestFinishSoundRef.current, 'LLM');
+  const playLlmErrorSound = () => playSound(llmRequestErrorSoundRef.current, 'LLM error');
 
   const {
     phases,
@@ -64,10 +69,11 @@ export default function Home() {
     stopRunAllPhases,
     isRunAllLoading,
     error: phasesError,
-  } = usePhases(initialInput, llmModel, playLlmSound, generateApi);
+  } = usePhases(initialInput, llmModel, playLlmSound, generateApi, playLlmErrorSound);
 
   useEffect(() => {
     llmRequestFinishSoundRef.current = new Audio('/sounds/llm_finish.mp3');
+    llmRequestErrorSoundRef.current = new Audio('/sounds/script_error.mp3');
     const initialInstructionCookie = getCookie('initialInstruction');
     if (initialInstructionCookie) {
       setInitialInput(initialInstructionCookie);

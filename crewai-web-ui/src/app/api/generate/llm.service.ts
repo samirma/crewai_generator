@@ -1,6 +1,7 @@
 import OpenAI from 'openai';
 import fs from 'fs/promises';
 import { getModelConfig } from '../../../config/models.config';
+import { resolveCodexCredentials } from './codex.auth';
 import path from 'path';
 
 function stripThinkingTags(content: string): string {
@@ -30,22 +31,23 @@ export async function interactWithLLM(
   let generatedScript: string | undefined = undefined;
   let completion: OpenAI.Chat.Completions.ChatCompletion | any;
 
-  let apiKey = process.env[modelConfig.apiKey];
-  if (!apiKey) {
-    if (modelConfig.apiKey === 'OLLAMA_API_KEY' || modelConfig.apiKey === 'LOCAL_API_KEY') {
-      apiKey = 'dummy-key'; // Dummy key for local Ollama or Local OpenAI-compatible server
-    } else {
-      throw new Error(`${modelConfig.apiKey} is not set for model: ${llmModel}`);
-    }
-  }
-
   const isCodexResponses = modelConfig.apiType === 'codex-responses';
 
+  let apiKey: string | undefined;
   let accountId: string | undefined;
-  if (isCodexResponses && modelConfig.accountIdEnv) {
-    accountId = process.env[modelConfig.accountIdEnv];
-    if (!accountId) {
-      throw new Error(`${modelConfig.accountIdEnv} is not set for model: ${llmModel}`);
+  if (isCodexResponses) {
+    const creds = await resolveCodexCredentials(modelConfig.apiKey, modelConfig.accountIdEnv);
+    apiKey = creds.accessToken;
+    accountId = creds.accountId;
+    console.log(`Using ChatGPT credentials from ${creds.source}.`);
+  } else {
+    apiKey = process.env[modelConfig.apiKey];
+    if (!apiKey) {
+      if (modelConfig.apiKey === 'OLLAMA_API_KEY' || modelConfig.apiKey === 'LOCAL_API_KEY') {
+        apiKey = 'dummy-key'; // Dummy key for local Ollama or Local OpenAI-compatible server
+      } else {
+        throw new Error(`${modelConfig.apiKey} is not set for model: ${llmModel}`);
+      }
     }
   }
 

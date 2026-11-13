@@ -5,7 +5,8 @@ export const usePhases = (
   initialInput: string,
   llmModel: string,
   playLlmSound: () => void,
-  generateApi: (payload: any, signal?: AbortSignal) => Promise<any>
+  generateApi: (payload: any, signal?: AbortSignal) => Promise<any>,
+  playLlmErrorSound: () => void = () => {}
 ) => {
   const [phases, setPhases] = useState<PhaseState[]>(getPhases());
   const [isRunAllLoading, setIsRunAllLoading] = useState<boolean>(false);
@@ -113,6 +114,7 @@ export const usePhases = (
         p.id === phaseId ? { ...p, status: 'failed' as const } : p
       );
       setPhases(finalPhases);
+      playLlmErrorSound();
       return { newPhases: finalPhases, success: false }; // --- Return failure
     }
   };
