@@ -10,7 +10,8 @@ For each tool in the `tools` list, check if it contains a `custom_tool` object w
 If found, use the following mapping to generate the output:
 - `design_metadata.tool_id`: comes from input `design_metadata.tool_id`
 - `design_metadata.task_use_case`: comes from input `design_metadata.task_use_case`
-- `class_definition`: Derive the class name, description, and logic based on `design_metadata.required_functionality` and `design_metadata.task_use_case`.
+- `class_definition.class_name`: MUST be copied verbatim, byte-for-byte, from the input `custom_tool.class_name`. NEVER derive, rename or normalize it — crew.py imports the class by the input name, so any difference causes an ImportError at runtime.
+- `class_definition` (all other fields): Derive the description and logic based on `design_metadata.required_functionality` and `design_metadata.task_use_case`.
 
 ```json
 {
@@ -47,7 +48,7 @@ If found, use the following mapping to generate the output:
             "properties": {
               "class_name": {
                 "type": "string",
-                "description": "The Python class name."
+                "description": "The Python class name, copied verbatim from the input `custom_tool.class_name`."
               },
               "name_attribute": {
                 "type": "string",

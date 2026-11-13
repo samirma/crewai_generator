@@ -1,6 +1,9 @@
 
 * **Instruction:** Only use the previously generated JSON as a source of truth.
 * **Objective:** Your task is to select the appropriate tools for each task from the 'Canonical Tool Library'. If no suitable tool is available, you must identify that a custom tool is required.
+* **Native file output — no tools for it:** A task that has `output_file` is persisted by CrewAI itself. Do NOT select or design any tool to write, save, prepare, verify, validate or "check persistence" of that task's deliverable. Such a task usually needs no tools at all; give it an empty `tools` list unless it needs data-gathering capability.
+* **Never pass whole deliverables through tool arguments:** NEVER design a custom tool whose parameters carry an entire document, report, HTML page or other large generated content (e.g., a `final_html`, `report_content` or `document_text` argument). Tool-call arguments are generated as escaped JSON by the LLM and break on large content. Custom tools must take small, structured inputs (paths, identifiers, short parameters).
+* **Prefer no custom tool:** Only require a custom tool when a task genuinely needs an external capability that no canonical tool provides. Do not invent tools for reasoning, formatting, reviewing or quality-checking text — the agent does that itself.
 
 To ensure a realistic and grounded design, all tool selections must be made **exclusively** from the following canonical list of available tools. The `tool_selection_justification` field within the `tool_repository` must reference this list for its evaluation.
 
@@ -72,7 +75,7 @@ To ensure a realistic and grounded design, all tool selections must be made **ex
         },
         {
           "tool_name": "mcp-search-crawl",
-          "tool_id": "mcp-search-crawl",
+          "tool_id": "mcp_search_crawl",
           "supports_embedding": false,
           "description": "A combined tool that allows both searching the web and crawling/scraping content from URLs. It provides 'perform_web_search' for finding information and 'crawl_single_url'/'crawl_webpage' for extracting content.",
           "provided_tools": ["perform_web_search", "crawl_webpage", "crawl_single_url"],
@@ -150,7 +153,7 @@ JSON Schema:
                   "properties": {
                     "tool_id": {
                       "type": "string",
-                      "description": "A unique identifier for this specific tool instance."
+                      "description": "A unique identifier for this specific tool instance. MUST be lowercase snake_case and a valid Python identifier (only `[a-z0-9_]`, not starting with a digit, no hyphens) — it becomes a module filename, an import path and a variable name in the generated code."
                     },
                     "required_functionality": {
                       "type": "string",
@@ -194,7 +197,7 @@ JSON Schema:
                     },
                     "class_name": {
                       "type": "string",
-                      "description": "The exact Python class name of the custom tool that will be developed."
+                      "description": "The exact Python class name of the custom tool that will be developed. MUST be a valid PascalCase Python identifier ending in `Tool` (e.g., `HtmlReportValidatorTool`). Later phases copy it verbatim, and crew.py imports the class by this exact name."
                     }
                   },
                   "required": ["is_custom_tool", "class_name"]

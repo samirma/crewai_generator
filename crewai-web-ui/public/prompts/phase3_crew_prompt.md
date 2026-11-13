@@ -23,7 +23,7 @@ from dotenv import load_dotenv, find_dotenv
 load_dotenv(find_dotenv())
 
 from crewai import Agent, Crew, LLM, PlanningConfig, Process, Task
-from crewai.project import CrewBase, agent, crew, task
+from crewai.project import CrewBase, agent, before_kickoff, crew, task
 from crewai.agents.agent_builder.base_agent import BaseAgent
 from crewai.mcp import MCPServerStdio, create_static_tool_filter
 ```
@@ -157,7 +157,20 @@ class CrewaiGenerated:
 
     agents: List[BaseAgent]
     tasks: List[Task]
+
+    @before_kickoff
+    def add_relative_paths(self, inputs):
+        # CrewAI >= 1.15 rejects an output_file template whose inputs make the
+        # path absolute ("{output_path}" -> "/workspace/..."). tasks.yaml uses
+        # "/{output_path_rel}" instead; derive every "<name>_rel" here.
+        inputs = dict(inputs or {})
+        for key, value in list(inputs.items()):
+            if isinstance(value, str) and value.startswith("/"):
+                inputs.setdefault(f"{key}_rel", value.lstrip("/"))
+        return inputs
 ```
+
+The `add_relative_paths` hook is MANDATORY and must be copied exactly as shown, even when no task has `output_file`.
 
 #### **7. @agent Methods**
 Iterate through `agent_cadre`.
@@ -167,6 +180,7 @@ Iterate through `agent_cadre`.
 *   **LLM**: Assign the pre-instantiated LLM variable selected for this agent in `agent_llm` (match on `yaml_id`, then use the sanitized `llm_id`).
 *   **MCP servers**: Collect the tasks assigned to this agent (`task_roster` entries whose `yaml_definition.agent` equals this agent's `yaml_id`). The agent's `mcps` list is the deduplicated set of `MCPServerStdio` variables needed by those tasks' `tool_repository` entries. Omit `mcps=` entirely when the set is empty.
 *   **Planning**: If this agent's `yaml_definition.reasoning` is `true` in `agent_cadre`, add `planning_config=PlanningConfig()`. NEVER pass `reasoning=` (deprecated).
+*   **Iteration cap**: Always `max_iter=12`. This bounds each task's tool-calling loop so local models with small context windows finish instead of re-searching after every context summarization.
 *   **Verbose**: Always `verbose=True`.
 
 **Example:**
@@ -178,6 +192,7 @@ Iterate through `agent_cadre`.
             llm=qwen3_8_27b_mlx_llm,
             mcps=[search_crawl_mcp, time_mcp],
             planning_config=PlanningConfig(),
+            max_iter=12,
             verbose=True,
         )
 ```

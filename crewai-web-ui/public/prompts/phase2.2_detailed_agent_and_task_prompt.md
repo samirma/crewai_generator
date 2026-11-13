@@ -113,7 +113,7 @@
               },
               "output_file": {
                 "type": "string",
-                "description": "OPTIONAL. Set ONLY on the final task that produces a file deliverable declared in the project configuration outputs. MUST be a template reference to a `user_inputs` variable holding the path (e.g., \"{output_path}\") — NEVER a hardcoded literal path (CrewAI strips the leading slash from literal paths, relocating the file). CrewAI writes the task's final output to this path natively; prefer this over a file-writing tool for final artifacts."
+                "description": "OPTIONAL. Set ONLY on the final task that produces a file deliverable declared in the project configuration outputs. MUST be a slash-rooted template of the `user_inputs` path variable with the `_rel` suffix, e.g. \"/{output_path_rel}\" for the variable `output_path` (the crew derives `<name>_rel` automatically at kickoff). NEVER \"{output_path}\" (CrewAI >= 1.15 rejects templates whose inputs make the path absolute) and NEVER a hardcoded literal path (CrewAI strips the leading slash from literal paths, relocating the file). CrewAI writes the task's final output to this path natively; prefer this over a file-writing tool for final artifacts. The task's description must simply ask the agent to return the finished document as its final answer (no markdown fences) — NEVER instruct it to save, verify or confirm the file, call a persistence or validation tool, or pass the document to any tool."
               }
             },
             "required": ["description", "expected_output", "agent", "yaml_id"]

@@ -6,16 +6,17 @@
   "llm_list": [
     {
       "design_metadata": {
-        "llm_id": "qwen3_8_27b_mlx",
+        "llm_id": "qwen3_8_27b_dflash2_llamacpp",
         "reasoner": true,
         "multimodal_support": false,
-        "description": "Local Qwen3.8 27B MLX model served via Ollama. PREFERRED default for all agents (the Nvidia model is currently unavailable)."
+        "description": "Local Qwen3.8 27B (dflash2 GGUF) served by a llama.cpp server (OpenAI-compatible API on port 8000). Text-only. Alternative local model when Ollama is not available."
       },
       "constructor_args": {
-        "model": "ollama/qwen3.8:27b-mlx",
+        "model": "openai/qwen3.8-27b-dflash2",
         "timeout": 600,
-        "api_key": "OLLAMA_API_KEY",
-        "base_url": "http://localhost:11434"
+        "api_key": "LOCAL_API_KEY",
+        "base_url": "http://host.docker.internal:8000/v1",
+        "context_window_size": 73728
       }
     }
   ]
@@ -82,7 +83,11 @@ JSON Schema:
               },
               "max_tokens": {
                 "type": "number",
-                "description": "The maximum number of tokens for the model's response."
+                "description": "The maximum number of tokens for the model's response. Include it ONLY when the llm_list entry has it; never add a response cap of your own."
+              },
+              "context_window_size": {
+                "type": "number",
+                "description": "The model's full context window in tokens. REQUIRED for local/self-hosted models (CrewAI otherwise assumes 4096 and compacts the conversation constantly). Copy it verbatim from the llm_list entry."
               },
               "api_key": {
                 "type": "string",

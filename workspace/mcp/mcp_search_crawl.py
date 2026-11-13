@@ -3,10 +3,22 @@ import os
 import json
 import httpx
 import configparser
+import functools
+import sys
 from mcp.server.fastmcp import FastMCP
+
+# stdout carries the MCP stdio protocol; send all diagnostic prints to stderr.
+print = functools.partial(print, file=sys.stderr)
 
 # Initialize the FastMCP server
 mcp = FastMCP("Search and Crawl Server")
+
+# Output caps (characters). Tool results are appended to the agent's context
+# window, so unbounded pages quickly exhaust small local-model contexts.
+MAX_SEARCH_RESULTS = int(os.getenv("MCP_SEARCH_MAX_RESULTS", "8"))
+MAX_SEARCH_SNIPPET_CHARS = int(os.getenv("MCP_SEARCH_SNIPPET_CHARS", "400"))
+MAX_CRAWL_CHARS_PER_PAGE = int(os.getenv("MCP_CRAWL_MAX_CHARS_PER_PAGE", "6000"))
+MAX_CRAWL_CHARS_TOTAL = int(os.getenv("MCP_CRAWL_MAX_CHARS_TOTAL", "12000"))
 
 # --- Configuration & Helpers ---
 
@@ -124,12 +136,15 @@ async def perform_web_search(query: str, pageno: int = 1) -> str:
     if isinstance(result, str): # Error message
         return result
         
+    # Keep tool output small: every result lands in the agent's context window.
     formatted_results = []
     if "results" in result:
-        for item in result["results"]:
+        for item in result["results"][:MAX_SEARCH_RESULTS]:
             formatted_results.append({
+                "title": (item.get("title") or "")[:200],
                 "url": item.get("url"),
-                "content": item.get("content")
+                "published": item.get("publishedDate"),
+                "content": (item.get("content") or "")[:MAX_SEARCH_SNIPPET_CHARS],
             })
     
     if not formatted_results:
@@ -237,12 +252,17 @@ async def _perform_crawl(
             content = markdown_data or crawl_result.get("html", "No content found.")
         
         if content:
+            if len(content) > MAX_CRAWL_CHARS_PER_PAGE:
+                content = content[:MAX_CRAWL_CHARS_PER_PAGE] + "\n\n[... page truncated to keep the context small ...]"
             results_text.append(content)
-    
+
     if not results_text:
         return "No content extracted from crawl results."
-    
-    return "\n---\n".join(results_text)
+
+    joined = "\n---\n".join(results_text)
+    if len(joined) > MAX_CRAWL_CHARS_TOTAL:
+        joined = joined[:MAX_CRAWL_CHARS_TOTAL] + "\n\n[... crawl output truncated to keep the context small ...]"
+    return joined
 
 @mcp.tool()
 async def crawl_webpage(urls: list[str]) -> str:
