@@ -1,7 +1,7 @@
 services:
   # SearxNG - Privacy-respecting metasearch engine
   searxng:
-    image: searxng/searxng:latest
+    image: searxng/searxng:2026.11.13-8a53a6aa5
     container_name: mcp-searxng
     ports:
       - "8080:8080"

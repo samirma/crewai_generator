@@ -26,15 +26,16 @@ It must include the `[project]` section with standard metadata.
 The `dependencies` array inside `[project]` must include:
 
 **Mandatory Dependencies** (Must always be present):
-*   "crewai[google-genai,tools]>=1.15.0"
-*   "crewai-tools[mcp]"
+*   "crewai[google-genai,tools]==1.15.41"
+*   "crewai-tools[mcp]==1.15.41"
 *   "python-dotenv"
-*   "fastmcp"
-*   "mcp-server-time"
+*   "fastmcp>=3.4,<4"
+*   "mcp-server-time<2026.11.11"
 *   "litellm>=1.80.9"
 *   "zeroconf"
 *   "ollama"
 *   "streamlit"
+*   "pypandoc"
 
 **Extra Dependencies**:
 *   You should evaluate the imports and identify any other and only the external python libraries you need to run the code.
