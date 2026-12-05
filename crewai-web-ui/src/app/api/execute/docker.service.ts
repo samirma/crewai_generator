@@ -1,8 +1,10 @@
 import Docker from 'dockerode';
 import fs from 'fs/promises';
 import path from 'path';
-import { exec } from 'child_process';
+import { exec, spawn } from 'child_process';
 import { ExecutePythonScriptSetupResult, StageOutput } from './types';
+import { createSafeEnqueue } from './stream.service';
+import { LineSplitter, STREAM_PREFIX, logFrames } from '../../../utils/executionStream';
 
 // Helper function to execute Python script in Docker
 export async function executePythonScript(controller?: ReadableStreamDefaultController, projectName?: string, scriptName?: string): Promise<ExecutePythonScriptSetupResult> { // Changed return type
@@ -73,29 +75,29 @@ export async function executePythonScript(controller?: ReadableStreamDefaultCont
     console.log(`Attempting to build Docker image '${imageName}' from ${projectRoot}/python-runner`);
     try {
       await new Promise<void>((resolve, reject) => {
-        const command = 'docker';
         const args = ['build', '-t', imageName, './python-runner'];
-        const options = { cwd: projectRoot, stdio: 'pipe' as const }; // stdio: 'pipe' is important for capturing output
+        // spawn (not exec): no shell, and no maxBuffer limit on long build logs.
+        const child = spawn('docker', args, { cwd: projectRoot, stdio: ['ignore', 'pipe', 'pipe'] });
+        const enqueue = controller ? createSafeEnqueue(controller) : null;
 
-        const child = exec(command + ' ' + args.join(' '), options);
-
-        child.stdout?.on('data', (data) => {
-          process.stdout.write(data); // Stream stdout directly
-          if (controller) {
-            const dataStr = data.toString('utf-8');
-            controller.enqueue(`LOG: ${dataStr}`);
-          }
-        });
-
-        child.stderr?.on('data', (data) => {
-          process.stderr.write(data); // Stream stderr directly
-          if (controller) {
-            const dataStr = data.toString('utf-8');
-            controller.enqueue(`LOG: ${dataStr}`);
-          }
-        });
+        // Build output is forwarded as one newline-terminated `LOG:` frame per line, so a
+        // following control frame (CONTAINER_ID:, RESULT:, ...) always starts on its own line.
+        const forward = (stream: NodeJS.ReadableStream | null, sink: NodeJS.WriteStream) => {
+          if (!stream) return () => { };
+          const splitter = new LineSplitter();
+          stream.setEncoding('utf8');
+          stream.on('data', (data: string) => {
+            sink.write(data);
+            enqueue?.(logFrames(STREAM_PREFIX.LOG, splitter.push(data)));
+          });
+          return () => enqueue?.(logFrames(STREAM_PREFIX.LOG, splitter.flush()));
+        };
+        const flushStdout = forward(child.stdout, process.stdout);
+        const flushStderr = forward(child.stderr, process.stderr);
 
         child.on('close', (code) => {
+          flushStdout();
+          flushStderr();
           if (code !== 0) {
             console.error(`Docker build process exited with code ${code}`);
             return reject(new Error(`Failed to build ${imageName}: process exited with code ${code}`));

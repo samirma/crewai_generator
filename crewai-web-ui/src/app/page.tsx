@@ -49,7 +49,9 @@ export default function Home() {
     handleExecuteScript,
     handleExecuteStreamlit,
     stopExecution,
-    streamlitUrl
+    streamlitUrl,
+    isStopRequested,
+    stopError
   } = useExecution();
 
   const playSound = (audio: HTMLAudioElement | null, label: string) => {
@@ -258,6 +260,8 @@ export default function Home() {
               scriptExecutionError={scriptExecutionError}
               finalExecutionResult={finalExecutionResult}
               streamlitUrl={streamlitUrl}
+              isStopRequested={isStopRequested}
+              stopError={stopError}
             />
           </div>
         )}

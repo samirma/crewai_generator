@@ -148,8 +148,21 @@ async def perform_web_search(query: str, pageno: int = 1) -> str:
             })
     
     if not formatted_results:
+        # Say why: an empty list caused by blocked/rate-limited engines is not
+        # "nothing exists", and repeating the query will not help.
+        unresponsive = [
+            f"{item[0]}: {item[1]}" if isinstance(item, (list, tuple)) and len(item) > 1 else str(item)
+            for item in result.get("unresponsive_engines") or []
+        ]
+        print(f"SearxNG returned no results for {query!r}; unresponsive engines: {unresponsive}")
+        if unresponsive:
+            return (
+                f"No results found for '{query}' on page {pageno}: the search engines did not answer "
+                f"({'; '.join(unresponsive)}). Do not repeat the same query; rephrase it or continue "
+                f"with the information you already have."
+            )
         return f"No results found for '{query}' on page {pageno}."
-        
+
     return json.dumps(formatted_results)
 
 # --- Crawl4AI (Crawl) Logic ---
@@ -207,8 +220,18 @@ async def _perform_crawl(
     if CRAWL4AI_API_TOKEN:
         headers["Authorization"] = f"Bearer {CRAWL4AI_API_TOKEN}"
     
+    # Crawl4AI >= 0.5 reads browser_config/crawler_config and answers synchronously;
+    # the legacy 0.3.x server reads the top-level keys and returns a task_id to poll.
+    # Each server ignores the other's keys. (0.9.x rejects js_code over the network.)
+    run_params = {"cache_mode": "bypass" if bypass_cache else "enabled"}
+    if wait_for:
+        run_params["wait_for"] = wait_for
+    if css_selector:
+        run_params["css_selector"] = css_selector
     payload = {
         "urls": urls,
+        "browser_config": {},
+        "crawler_config": {"type": "CrawlerRunConfig", "params": run_params},
         "include_raw_html": include_raw_html,
         "bypass_cache": bypass_cache,
     }
@@ -220,30 +243,34 @@ async def _perform_crawl(
     if css_selector:
         payload["css_selector"] = css_selector
 
-    # Start the crawl task
-    data = await make_request(endpoint, method="POST", json_data=payload, headers=headers)
-    
+    data = await make_request(endpoint, method="POST", json_data=payload, headers=headers, timeout=120.0)
+
     if isinstance(data, str):  # Error message
         return data
-    
-    # Get task ID and poll for completion
-    task_id = data.get("task_id")
-    if not task_id:
-        return f"Error: No task_id received from Crawl4AI. Response: {data}"
-    
-    print(f"Crawl task started: {task_id}")
-    result = await _get_crawl_result(task_id)
-    
-    if isinstance(result, str):  # Error message
-        return result
-    
+
+    if "results" in data:
+        result = data
+    elif data.get("task_id"):
+        task_id = data["task_id"]
+        print(f"Crawl task started: {task_id}")
+        result = await _get_crawl_result(task_id)
+        if isinstance(result, str):  # Error message
+            return result
+    else:
+        return f"Error: unexpected response from Crawl4AI: {str(data)[:300]}"
+
     # Extract markdown from results
     crawl_results = result.get("results", [])
     if not crawl_results:
         return "No results returned from crawl task."
-    
+
     results_text = []
     for crawl_result in crawl_results:
+        if crawl_result.get("success") is False:
+            results_text.append(
+                f"Failed to crawl {crawl_result.get('url')}: {crawl_result.get('error_message') or 'unknown error'}"
+            )
+            continue
         # Check if 'markdown' is a dictionary or string
         markdown_data = crawl_result.get("markdown")
         if isinstance(markdown_data, dict) and "raw_markdown" in markdown_data:

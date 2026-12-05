@@ -1,6 +1,7 @@
 "use client";
 import { useState, useEffect, useCallback } from 'react';
 import LiveCrewActivity from './LiveCrewActivity';
+import ScriptLogViewer from './ScriptLogViewer';
 import CopyButton from './CopyButton';
 import Timer from './Timer';
 import type { ExecutionResult as ExecutionResultType } from '../api/execute/types';
@@ -36,6 +37,8 @@ interface ExecutionTabProps {
   finalExecutionResult: ExecutionResultType | null;
   projectName?: string | null;
   streamlitUrl?: string | null;
+  isStopRequested?: boolean;
+  stopError?: string | null;
 }
 
 const ExecutionTab = ({
@@ -50,13 +53,15 @@ const ExecutionTab = ({
   scriptExecutionDuration,
   scriptTimerKey,
   executionStartTime,
-  // dockerCommandToDisplay, // Removed as per request (implied by "Execution Logs" removal context or just cleaning) - actually user said remove "Execution Logs" and "Generated Project Files". I will keep docker command if it's not strictly "Execution Logs", but usually it goes together. I'll keep generic status info but remove the big log dump.
-  // scriptLogOutput, // Removed usage
+  dockerCommandToDisplay,
+  scriptLogOutput,
   phasedOutputs,
   scriptExecutionError,
   // finalExecutionResult, // Used for JSON view - I'll keep it if it's not "Generated Files" or "Logs", but maybe user wants clean UI. I'll remove raw JSON too to be cleaner.
   projectName,
-  streamlitUrl
+  streamlitUrl,
+  isStopRequested = false,
+  stopError
 }: ExecutionTabProps) => {
   const [outputs, setOutputs] = useState<(string | OutputItem)[]>([]);
   const [previewFile, setPreviewFile] = useState<string | null>(null);
@@ -148,9 +153,10 @@ const ExecutionTab = ({
           <button
             type="button"
             onClick={stopExecution}
-            className="bg-red-500 hover:bg-red-600 text-white font-bold text-lg px-6 py-3 rounded-xl shadow-lg transition duration-200 ease-in-out transform hover:scale-105 focus:ring-4 focus:ring-red-300 focus:outline-none dark:focus:ring-red-800 mb-6"
+            disabled={isStopRequested}
+            className="bg-red-500 hover:bg-red-600 text-white font-bold text-lg px-6 py-3 rounded-xl shadow-lg transition duration-200 ease-in-out transform hover:scale-105 focus:ring-4 focus:ring-red-300 focus:outline-none dark:focus:ring-red-800 mb-6 disabled:opacity-60 disabled:hover:scale-100 disabled:cursor-wait"
           >
-            Stop
+            {isStopRequested ? 'Stopping…' : 'Stop'}
           </button>
         )}
 
@@ -158,9 +164,10 @@ const ExecutionTab = ({
           <button
             type="button"
             onClick={stopExecution}
-            className="bg-red-500 hover:bg-red-600 text-white font-bold text-lg px-6 py-3 rounded-xl shadow-lg transition duration-200 ease-in-out transform hover:scale-105 focus:ring-4 focus:ring-red-300 focus:outline-none dark:focus:ring-red-800 mb-6"
+            disabled={isStopRequested}
+            className="bg-red-500 hover:bg-red-600 text-white font-bold text-lg px-6 py-3 rounded-xl shadow-lg transition duration-200 ease-in-out transform hover:scale-105 focus:ring-4 focus:ring-red-300 focus:outline-none dark:focus:ring-red-800 mb-6 disabled:opacity-60 disabled:hover:scale-100 disabled:cursor-wait"
           >
-            Stop Streamlit
+            {isStopRequested ? 'Stopping…' : 'Stop Streamlit'}
           </button>
         )}
 
@@ -203,6 +210,19 @@ const ExecutionTab = ({
           </div>
         )}
 
+        {isStopRequested && (isExecutingScript || isExecutingStreamlit) && (
+          <div role="status" className="mb-4 p-3 rounded-md text-center font-semibold bg-yellow-100 text-yellow-800 dark:bg-yellow-900/40 dark:text-yellow-300">
+            Stopping… waiting for the container to exit.
+          </div>
+        )}
+
+        {stopError && (
+          <div role="alert" className="mb-4 p-3 border border-red-400 bg-red-100 text-red-700 rounded-md dark:bg-red-900/30 dark:border-red-500/50 dark:text-red-400">
+            <p className="font-semibold">Stop failed:</p>
+            <p className="whitespace-pre-wrap font-mono text-sm">{stopError}</p>
+          </div>
+        )}
+
         {scriptExecutionError && (
           <div className="mt-4 p-3 border border-red-400 bg-red-100 text-red-700 rounded-md dark:bg-red-900/30 dark:border-red-500/50 dark:text-red-400">
             <p className="font-semibold">Execution Error:</p>
@@ -211,6 +231,25 @@ const ExecutionTab = ({
         )}
       </div>
 
+      {dockerCommandToDisplay && (
+        <div className="mt-6">
+          <div className="flex justify-between items-center mb-2">
+            <h3 className="text-sm font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">Docker Command</h3>
+            <CopyButton textToCopy={dockerCommandToDisplay} />
+          </div>
+          <pre className="p-3 text-xs font-mono whitespace-pre-wrap break-all rounded-lg bg-slate-100 text-slate-700 dark:bg-slate-900 dark:text-slate-300 border border-slate-200 dark:border-slate-700">
+            {dockerCommandToDisplay}
+          </pre>
+        </div>
+      )}
+
+      {(hasExecutionAttempted || isExecutingScript || isExecutingStreamlit || scriptLogOutput.length > 0) && (
+        <ScriptLogViewer
+          lines={scriptLogOutput}
+          isRunning={isExecutingScript || isExecutingStreamlit}
+          downloadFileName={`execution-log-${projectName || 'default'}.txt`}
+        />
+      )}
 
 
       {/* New Outputs / Artifacts Section */}

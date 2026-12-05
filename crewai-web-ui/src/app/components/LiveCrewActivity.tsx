@@ -20,16 +20,13 @@ const LiveCrewActivity = ({
     projectName
 }: LiveCrewActivityProps) => {
     const [events, setEvents] = useState<ActivityEvent[]>([]);
+    // True when the last poll got a 404: the crew hasn't written execution_log.json (yet).
+    const [logMissing, setLogMissing] = useState(false);
     const scrollRef = useRef<HTMLDivElement>(null);
     const [showHistory, setShowHistory] = useState(false);
 
     useEffect(() => {
-        if (!isExecutingScript) {
-            return;
-        }
-
-        // Reset when starting new
-        setEvents([]);
+        let cancelled = false;
 
         const fetchExecutionLog = async () => {
             try {
@@ -37,7 +34,12 @@ const LiveCrewActivity = ({
                 if (projectName) url += `&project=${encodeURIComponent(projectName)}`;
 
                 const res = await fetch(url);
-                if (res.ok) {
+                if (cancelled) return;
+                if (res.status === 404) {
+                    setLogMissing(true);
+                    setEvents([]);
+                } else if (res.ok) {
+                    setLogMissing(false);
                     const text = await res.text();
                     const lines = text.trim().split('\n');
                     const parsedEvents = lines.map((line, idx) => {
@@ -53,14 +55,21 @@ const LiveCrewActivity = ({
 
                     setEvents(parsedEvents);
                 }
-            } catch (e) {
+            } catch {
                 // ignore errors during poll
             }
         };
 
         fetchExecutionLog();
+        if (!isExecutingScript) {
+            // Not running: read the last run's log once (or learn that there is none).
+            return () => { cancelled = true; };
+        }
         const interval = setInterval(fetchExecutionLog, 1000);
-        return () => clearInterval(interval);
+        return () => {
+            cancelled = true;
+            clearInterval(interval);
+        };
     }, [isExecutingScript, projectName]);
 
     // Auto-scroll history
@@ -72,6 +81,18 @@ const LiveCrewActivity = ({
 
     const latestStep = [...events].reverse().find(e => e.type === 'step');
     const completedTasks = events.filter(e => e.type === 'task');
+
+    if (events.length === 0 && logMissing) {
+        return (
+            <div data-testid="crew-activity-empty" className="mb-8 px-4 py-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/50 flex items-center gap-3 text-sm text-slate-500 dark:text-slate-400">
+                <span className={`inline-flex rounded-full h-2.5 w-2.5 ${isExecutingScript ? 'bg-indigo-400 animate-pulse' : 'bg-slate-400'}`}></span>
+                <span>
+                    <span className="font-semibold text-slate-700 dark:text-slate-200">Live Crew Activity:</span>{' '}
+                    No activity log yet{isExecutingScript ? ', waiting for the crew to write execution_log.json…' : '.'}
+                </span>
+            </div>
+        );
+    }
 
     if (events.length === 0 && !isExecutingScript) {
         return null;

@@ -1,5 +1,5 @@
 # Minimal Node.js image for Kimi OpenAI-compatible proxy
-FROM node:24-alpine
+FROM node:26.14.0-alpine3.25
 
 WORKDIR /app
 

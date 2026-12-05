@@ -1,7 +1,7 @@
 services:
   # SearxNG - Privacy-respecting metasearch engine
   searxng:
-    image: searxng/searxng:2026.11.13-8a53a6aa5
+    image: searxng/searxng:2026.12.4-e734a72f5
     container_name: mcp-searxng
     ports:
       - "8080:8080"
@@ -23,11 +23,15 @@ services:
 
   # Crawl4AI - Web crawling service
   crawl4ai:
-    image: unclecode/crawl4ai:all
+    image: unclecode/crawl4ai:0.9.6
     container_name: mcp-crawl4ai
     ports:
       - "11235:11235"
+    # Chromium needs more than Docker's 64 MB default /dev/shm.
+    shm_size: "1g"
     environment:
+      # 0.9.x only binds 0.0.0.0 when a token is set, and then requires
+      # "Authorization: Bearer <token>" on every route except /health.
       - CRAWL4AI_API_TOKEN=${CRAWL4AI_API_TOKEN:-mcp-crawl4ai-token}
       - OPENAI_API_KEY=${OPENAI_API_KEY:-}
       - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY:-}

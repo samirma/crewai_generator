@@ -1,4 +1,4 @@
-FROM ubuntu:24.04
+FROM ubuntu:26.04
 
 # Set working directory
 WORKDIR /workspace
@@ -6,15 +6,14 @@ WORKDIR /workspace
 # Prevent interactive prompts during package installation
 ENV DEBIAN_FRONTEND=noninteractive
 
-# 1. Install system dependencies including python, pip, and the venv module
+# 1. Install system dependencies.
+# Ubuntu 26.04 only ships Python 3.14, which crewai (<3.14) does not support yet,
+# so Python itself comes from uv in step 2 instead of apt.
 RUN apt-get update && apt-get install -y --no-install-recommends \
+    ca-certificates \
     telnet \
     nmap \
-    libpango-1.0-0 libpangoft2-1.0-0 libpangocairo-1.0-0 libcairo2 libgdk-pixbuf2.0-0  pandoc \
-    python3.12 \
-    python3-pip \
-    python3-dev \
-    python3.12-venv \
+    libpango-1.0-0 libpangoft2-1.0-0 libpangocairo-1.0-0 libcairo2 libgdk-pixbuf-2.0-0 \
     git \
     build-essential \
     npm \
@@ -23,45 +22,54 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     curl \
     sqlite3 \
     pandoc texlive-xetex \
-    avahi-daemon \ 
+    avahi-daemon \
     avahi-utils \
-    ghostscript  \
+    ghostscript \
     libsqlite3-dev && \
     rm -rf /var/lib/apt/lists/*
 
 RUN npm install @pinkpixel/web-scout-mcp@1.5.8 @wong2/mcp-cli@2.0.0 @modelcontextprotocol/server-brave-search@0.6.2
 
-# 2. Create a virtual environment
+# 2. Install uv and a uv-managed CPython 3.13.
+# UV_PYTHON_INSTALL_DIR stays set at runtime, so `uv run` in the generated project
+# (requires-python <3.14) finds this interpreter instead of downloading one per run.
+COPY --from=ghcr.io/astral-sh/uv:0.13.13 /uv /uvx /usr/local/bin/
+ENV UV_PYTHON_INSTALL_DIR=/opt/uv-python
+RUN uv python install 3.13.18
+
+# 3. Create a virtual environment
 # Using /opt/ is a standard practice for self-contained application software
 ENV VENV_PATH=/opt/venv
-RUN python3 -m venv $VENV_PATH
+RUN uv venv --python 3.13.18 --seed $VENV_PATH
 
-# 3. Set the PATH to use the venv's binaries first.
+# 4. Set the PATH to use the venv's binaries first.
 # This is the key step that makes the venv "active" for all subsequent commands.
 ENV PATH="$VENV_PATH/bin:$PATH"
 
-# 4. Upgrade pip and install packages into the virtual environment
+# 5. Upgrade pip and install packages into the virtual environment
 # We can now use `python` and `pip` directly, and they will point to the venv's versions.
+# mcp stays on 1.x and fastmcp on 3.x: crewai 1.15.50 requires mcp<2 (fastmcp 4 needs mcp>=2).
+# crewai >= 1.15.42 made chromadb optional; the [chromadb] extra keeps the ONNX embedder working.
 RUN python -m pip install pip==26.3 && \
     python -m pip install --no-cache-dir \
-    uv==0.13.8 \
+    uv==0.13.13 \
     mcp==1.30.0 \
     zeroconf==0.154.0 \
-    fastmcp==3.4.11 \
+    fastmcp==3.4.13 \
     pypandoc==1.17 \
-    "crewai[google-genai,tools]==1.15.41" \
-    "crewai-tools[mcp]==1.15.41" \
+    "crewai[chromadb,google-genai,tools]==1.15.50" \
+    "crewai-tools[mcp]==1.15.50" \
     chromadb==1.5.9 \
-    ollama==0.6.3 \
-    pymupdf==2.1 \
+    ollama==0.6.5 \
+    pymupdf==2.2 \
     odfpy==1.4.1 \
-    pandas==3.1.1 \
+    pandas==3.1.2 \
     textblob==0.20.1 \
-    jupyterlab==4.6.6 \
-    pypdf==7.0.1 \
+    jupyterlab==4.6.7 \
+    pypdf==7.2.0 \
     weasyprint==70.0 \
-    reportlab==5.1.0 \
-    streamlit==1.67.0 \
+    reportlab==5.1.3 \
+    streamlit==1.68.0 \
     langchain-community==0.4.2 \
     duckduckgo-search==8.1.1 \
     ddgs==9.16.1
@@ -70,4 +78,3 @@ RUN python -m pip install pip==26.3 && \
 # The CMD below is just an example. The command you provide in `docker run` will
 # automatically use the python from the virtual environment.
 # CMD ["python", "script_to_run.py"]
-

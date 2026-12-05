@@ -141,6 +141,8 @@ export default function Dashboard() {
                             finalExecutionResult={activeProjectState?.finalExecutionResult || null}
                             projectName={selectedProject} // Pass projectName to context-aware file explorer
                             streamlitUrl={activeProjectState?.streamlitUrl || null}
+                            isStopRequested={activeProjectState?.isStopRequested || false}
+                            stopError={activeProjectState?.stopError || null}
                         />
                     </div>
                 )}

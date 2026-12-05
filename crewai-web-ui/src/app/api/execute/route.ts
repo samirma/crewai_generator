@@ -1,7 +1,10 @@
 import { NextResponse } from 'next/server';
 import { executePythonScript } from './docker.service';
-import { streamDockerLogsToController } from './stream.service';
+import { createSafeEnqueue, streamDockerLogsToController } from './stream.service';
 import { ExecutionResult } from './types';
+import { PROJECT_NAME_RE, STREAM_PREFIX, controlFrame } from '../../../utils/executionStream';
+
+const SCRIPT_NAME_RE = /^[a-zA-Z0-9_.-]+$/;
 
 export async function POST(req: Request) {
   const scriptStartTime = Date.now(); // Record start time before execution setup
@@ -9,23 +12,27 @@ export async function POST(req: Request) {
   let projectName: string | undefined;
   let scriptName: string | undefined;
   try {
-    // Clone the request to read the body, as it might be consumed by Next.js or other middleware if we are not careful.
-    // However, req.json() consumes the body. 
-    // The issue is that we are returning a stream, and we can't easily read the body AND stream response in standard Next.js App Router 
-    // if we were just proxying, but here we are initiating logic.
-    // BUT, checking the existing code, it didn't read the body at all! 
-    // It just started execution assuming default workspace. 
-    // To support passing projectName, we MUST read the body.
     const body = await req.json();
     projectName = body.projectName;
     scriptName = body.scriptName;
-  } catch (e) {
-    // If parsing fails (e.g. empty body), just proceed with default (undefined projectName)
-    // console.warn("Could not parse request body for projectName:", e);
+  } catch {
+    // Empty or invalid body: run the default workspace with the default script.
+  }
+
+  // projectName becomes part of a host path and of the container name that /api/stop matches on.
+  if (projectName !== undefined && (typeof projectName !== 'string' || !PROJECT_NAME_RE.test(projectName))) {
+    return NextResponse.json({ error: 'Invalid project name' }, { status: 400 });
+  }
+  if (scriptName !== undefined && (typeof scriptName !== 'string' || !SCRIPT_NAME_RE.test(scriptName))) {
+    return NextResponse.json({ error: 'Invalid script name' }, { status: 400 });
   }
 
   const readableStream = new ReadableStream({
     async start(controller) {
+      const enqueue = createSafeEnqueue(controller);
+      const close = () => {
+        try { controller.close(); } catch { /* already closed or cancelled */ }
+      };
       try {
         console.log(`Received script for execution. Project: ${projectName || 'default (workspace)'}. Script: ${scriptName || 'default'}. Setting up Docker container and stream...`);
         // Pass controller to executePythonScript to stream build logs
@@ -46,8 +53,8 @@ export async function POST(req: Request) {
             scriptExecutionDuration: scriptExecutionDuration, // Add duration to error responses too
           };
 
-          controller.enqueue(`RESULT: ${JSON.stringify(finalErrorResult)}`);
-          controller.close();
+          enqueue(controlFrame(STREAM_PREFIX.RESULT, JSON.stringify(finalErrorResult)));
+          close();
           return;
         }
 
@@ -64,11 +71,11 @@ export async function POST(req: Request) {
         } = setupResult;
 
         if (containerId) {
-          controller.enqueue(`CONTAINER_ID: ${containerId}\n`);
+          // Leading newline: never glued onto a preceding partial line.
+          enqueue(controlFrame(STREAM_PREFIX.CONTAINER_ID, containerId));
         }
 
-        // dockerStream is asserted non-null by the check above
-        // container is also asserted non-null by the check above
+        // dockerStream and container are asserted non-null by the check above
         streamDockerLogsToController(
           controller,
           dockerStream!,
@@ -77,7 +84,7 @@ export async function POST(req: Request) {
           setupOverallStatus,
           setupError,
           retrievedDockerCommand,
-          scriptStartTime // Pass scriptStartTime to handleDockerStream
+          scriptStartTime
         );
 
       } catch (error) {
@@ -89,12 +96,8 @@ export async function POST(req: Request) {
           overallStatus: 'failure',
           error: err.message || "An unknown error occurred in the API endpoint."
         };
-        try {
-          controller.enqueue(`RESULT: ${JSON.stringify(errorResult)}`);
-        } catch (enqueueError) {
-          console.error("Failed to enqueue critical error:", enqueueError);
-        }
-        controller.close();
+        enqueue(controlFrame(STREAM_PREFIX.RESULT, JSON.stringify(errorResult)));
+        close();
       }
     }
   });
@@ -103,7 +106,6 @@ export async function POST(req: Request) {
     headers: {
       'Content-Type': 'text/plain; charset=utf-8',
       'X-Content-Type-Options': 'nosniff', // Important for security with text/plain
-      // 'Transfer-Encoding': 'chunked', // Next.js handles this automatically for ReadableStream responses
     }
   });
 }

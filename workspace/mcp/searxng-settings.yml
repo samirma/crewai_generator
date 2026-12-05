@@ -12,16 +12,31 @@ search:
     - html
     - json
 
+outgoing:
+  # Default is 3s; Bing often needs a retry after "server disconnected".
+  request_timeout: 6.0
+  max_request_timeout: 10.0
+
+# Engines checked with a real query from this network (Dec 2026).
+# The previous set (google, bing, duckduckgo + default brave, google cse) returned
+# nothing: Google answers 403 "unusual traffic", Brave and Google CSE answer 429
+# (SearXNG then suspends them), DuckDuckGo is unreachable (timeout) and Bing is
+# intermittent. Yahoo and Yandex return results reliably, so they are added.
+# Google and Brave stay on: they are skipped while suspended and help once they recover.
 engines:
-  - name: google
-    engine: google
-    shortcut: g
-    disabled: false
   - name: bing
-    engine: bing
-    shortcut: b
+    disabled: false
+  - name: yahoo
+    disabled: false
+  - name: yandex
+    disabled: false
+  - name: google
+    disabled: false
+  - name: brave
     disabled: false
   - name: duckduckgo
-    engine: duckduckgo
-    shortcut: ddg
-    disabled: false
+    disabled: true
+  - name: duckduckgo news
+    disabled: true
+  - name: google cse
+    disabled: true

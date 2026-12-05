@@ -16,7 +16,9 @@ os.environ["OTEL_SDK_DISABLED"] = "true"
 os.environ["CREWAI_DISABLE_TELEMETRY"] = "true"
 os.environ["CREWAI_TELEMETRY"] = "false"
 
+import fcntl
 import json
+import threading
 from typing import List
 
 from dotenv import load_dotenv, find_dotenv
@@ -25,10 +27,29 @@ load_dotenv(find_dotenv())
 from crewai import Agent, Crew, LLM, PlanningConfig, Process, Task
 from crewai.project import CrewBase, agent, before_kickoff, crew, task
 from crewai.agents.agent_builder.base_agent import BaseAgent
+from crewai.events import (
+    AgentExecutionCompletedEvent,
+    AgentExecutionErrorEvent,
+    AgentExecutionStartedEvent,
+    AgentReasoningCompletedEvent,
+    AgentReasoningFailedEvent,
+    BaseEventListener,
+    CrewKickoffCompletedEvent,
+    CrewKickoffFailedEvent,
+    CrewKickoffStartedEvent,
+    PlanStepCompletedEvent,
+    PlanStepStartedEvent,
+    TaskCompletedEvent,
+    TaskFailedEvent,
+    TaskStartedEvent,
+    ToolUsageErrorEvent,
+    ToolUsageFinishedEvent,
+    ToolUsageStartedEvent,
+)
 from crewai.mcp import MCPServerStdio, create_static_tool_filter
 ```
 
-*   Omit `from crewai.mcp import ...` entirely when the `tool_repository` contains no MCP servers. Omit `PlanningConfig` from the `crewai` import when no agent has `reasoning: true`.
+*   Omit `from crewai.mcp import ...` entirely when the `tool_repository` contains no MCP servers. Omit `PlanningConfig` from the `crewai` import when no agent has `reasoning: true`. The `fcntl`, `threading` and `crewai.events` imports are ALWAYS required (Section 5 uses them).
 *   **Memory-only block:** ONLY when `crew_memory.activation` is `true`, add immediately after the imports above:
 
 ```python
@@ -39,7 +60,7 @@ import chromadb.utils.embedding_functions.onnx_mini_lm_l6_v2 as onnx_embed_modul
 onnx_embed_module.ONNXMiniLM_L6_V2.DOWNLOAD_PATH = Path("/workspace/onnx_model")
 ```
 
-When `crew_memory.activation` is `false`, this block (and the `pathlib` import) MUST be omitted.
+When `crew_memory.activation` is `false`, this block (and the `pathlib` import) MUST be omitted. (`chromadb` is an optional CrewAI extra since 1.15.42; the generated `pyproject.toml` installs it through `crewai[chromadb,...]`, and the `onnx` embedder still uses it.)
 *   **Forbidden strings:** the generated code must NEVER print the strings `Crew Execution successful` or `Crew Execution failed` — they are reserved runner markers parsed by the application.
 
 **Tool Imports:**
@@ -117,33 +138,140 @@ html_file_writer_tool = FileWriterTool()
 perform_sentiment_analysis_tool = CustomSentimentAnalyzerTool()
 ```
 
-#### **5. Callbacks (module level)**
-Define these two MODULE-LEVEL functions (NOT methods — bound methods break CrewAI checkpoint serialization), after the tool instantiations and before the class. Keep the JSON shape and the relative path exactly as shown — the application polls this file.
+#### **5. Crew Activity Log (module level)**
+The application's Live Crew Activity panel polls `/workspace/crewai_generated/execution_log.json`, one JSON object per line with exactly two keys: `type` (`"step"`, `"task"` or `"system"`) and `content` (a string). `"task"` lines are counted as completed tasks, the latest `"step"` line is shown as the current step, and `"system"` lines only appear in the full log.
+
+Do NOT use `step_callback`: CrewAI never calls it for native tool calls or for the planner's steps (`planning_config`), so the panel stays empty. Activity is captured with an event listener on the CrewAI event bus instead; `task_callback` still writes the completed-task lines.
+
+Copy the following block EXACTLY as shown (code, names, absolute path, line shapes), after the tool instantiations and before the class. Every function is MODULE-LEVEL (NOT a method — bound methods break CrewAI checkpoint serialization). The listener instance MUST stay assigned to the module-level variable `crew_activity_listener`. Event handlers run on a thread pool and tasks may run in parallel, which is why writes go through the lock, `flock` and a single `O_APPEND` write.
 
 ```python
-def log_step(step_output):
+# Live crew activity log, polled by the web UI: one {"type", "content"} JSON object per line.
+EXECUTION_LOG_PATH = os.getenv(
+    "CREW_EXECUTION_LOG", "/workspace/crewai_generated/execution_log.json"
+)
+_EXECUTION_LOG_LOCK = threading.Lock()
+
+
+def _clip(value, limit=1500):
+    text = value if isinstance(value, str) else str(value)
+    return text if len(text) <= limit else text[:limit] + " ... [truncated]"
+
+
+def append_execution_log(entry_type, content):
+    """Append one JSON line. The lock and flock keep parallel writers from interleaving."""
+    data = (json.dumps({"type": entry_type, "content": content}) + "\n").encode("utf-8")
     try:
-        log_entry = {
-            "type": "step",
-            "content": str(step_output)
-        }
-        with open('execution_log.json', 'a') as f:
-            f.write(json.dumps(log_entry) + '\n')
+        with _EXECUTION_LOG_LOCK:
+            fd = os.open(EXECUTION_LOG_PATH, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o644)
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX)
+                while data:
+                    data = data[os.write(fd, data):]
+            finally:
+                os.close(fd)
     except Exception:
         pass
+
+
+def _task_name(event):
+    task = getattr(event, "task", None)
+    name = getattr(task, "name", None) or getattr(event, "task_name", None) or getattr(task, "description", None)
+    # strip(): YAML folded scalars (`role: >`) end with a newline.
+    return _clip(str(name or "task").strip(), 120)
+
+
+def _agent_role(event):
+    agent = getattr(event, "agent", None)
+    role = getattr(agent, "role", None) or getattr(event, "agent_role", None)
+    return _clip(str(role or "agent").strip(), 120)
+
+
+class CrewActivityListener(BaseEventListener):
+    """Mirrors crew events into execution_log.json.
+
+    step_callback is not enough: CrewAI never calls it for native tool calls or
+    for the planner's steps, so this listens on the event bus instead.
+    """
+
+    def setup_listeners(self, crewai_event_bus):
+        @crewai_event_bus.on(CrewKickoffStartedEvent)
+        def on_crew_started(source, event):
+            append_execution_log("system", "Crew started")
+
+        @crewai_event_bus.on(CrewKickoffCompletedEvent)
+        def on_crew_completed(source, event):
+            append_execution_log("system", "Crew finished")
+
+        @crewai_event_bus.on(CrewKickoffFailedEvent)
+        def on_crew_failed(source, event):
+            append_execution_log("system", f"Crew failed: {_clip(event.error)}")
+
+        @crewai_event_bus.on(TaskStartedEvent)
+        def on_task_started(source, event):
+            append_execution_log("system", f"Task started: {_task_name(event)}")
+
+        @crewai_event_bus.on(TaskCompletedEvent)
+        def on_task_completed(source, event):
+            append_execution_log("system", f"Task completed: {_task_name(event)}")
+
+        @crewai_event_bus.on(TaskFailedEvent)
+        def on_task_failed(source, event):
+            append_execution_log("system", f"Task failed: {_task_name(event)}: {_clip(event.error)}")
+
+        @crewai_event_bus.on(AgentExecutionStartedEvent)
+        def on_agent_started(source, event):
+            append_execution_log("step", f"{_agent_role(event)} started: {_task_name(event)}")
+
+        @crewai_event_bus.on(AgentExecutionCompletedEvent)
+        def on_agent_completed(source, event):
+            append_execution_log("step", f"{_agent_role(event)} finished: {_clip(event.output)}")
+
+        @crewai_event_bus.on(AgentExecutionErrorEvent)
+        def on_agent_error(source, event):
+            append_execution_log("step", f"{_agent_role(event)} error: {_clip(event.error)}")
+
+        @crewai_event_bus.on(AgentReasoningCompletedEvent)
+        def on_plan_created(source, event):
+            append_execution_log("step", f"{_agent_role(event)} plan:\n{_clip(event.plan)}")
+
+        @crewai_event_bus.on(AgentReasoningFailedEvent)
+        def on_plan_failed(source, event):
+            append_execution_log("step", f"{_agent_role(event)} planning failed: {_clip(event.error)}")
+
+        @crewai_event_bus.on(PlanStepStartedEvent)
+        def on_plan_step_started(source, event):
+            append_execution_log("step", f"{_agent_role(event)} plan step {event.step_number}: {_clip(event.step_description, 300)}")
+
+        @crewai_event_bus.on(PlanStepCompletedEvent)
+        def on_plan_step_completed(source, event):
+            status = "done" if event.success else "failed"
+            detail = event.result if event.success else event.error
+            append_execution_log("step", f"{_agent_role(event)} plan step {event.step_number} {status}: {_clip(detail or '')}")
+
+        @crewai_event_bus.on(ToolUsageStartedEvent)
+        def on_tool_started(source, event):
+            append_execution_log("step", f"{_agent_role(event)} -> {event.tool_name}({_clip(event.tool_args, 300)})")
+
+        @crewai_event_bus.on(ToolUsageFinishedEvent)
+        def on_tool_finished(source, event):
+            cached = " (cached)" if event.from_cache else ""
+            append_execution_log("step", f"{event.tool_name} returned{cached}: {_clip(event.output)}")
+
+        @crewai_event_bus.on(ToolUsageErrorEvent)
+        def on_tool_error(source, event):
+            append_execution_log("step", f"{event.tool_name} error: {_clip(event.error)}")
+
+
+# Module-level reference: keeps the listener (and its handlers) alive for the whole run.
+crew_activity_listener = CrewActivityListener()
 
 
 def log_task(task_output):
-    try:
-        log_entry = {
-            "type": "task",
-            "content": str(task_output)
-        }
-        with open('execution_log.json', 'a') as f:
-            f.write(json.dumps(log_entry) + '\n')
-    except Exception:
-        pass
+    append_execution_log("task", str(task_output))
 ```
+
+`log_task` is the ONLY writer of `"task"` lines (the listener logs task completion as `"system"`), so each completed task is counted once.
 
 #### **6. CrewBase Definition**
 Define the class CrewaiGenerated annotated with `@CrewBase`.
@@ -179,8 +307,8 @@ Iterate through `agent_cadre`.
 *   **Config**: `self.agents_config['<yaml_id>']`.
 *   **LLM**: Assign the pre-instantiated LLM variable selected for this agent in `agent_llm` (match on `yaml_id`, then use the sanitized `llm_id`).
 *   **MCP servers**: Collect the tasks assigned to this agent (`task_roster` entries whose `yaml_definition.agent` equals this agent's `yaml_id`). The agent's `mcps` list is the deduplicated set of `MCPServerStdio` variables needed by those tasks' `tool_repository` entries. Omit `mcps=` entirely when the set is empty.
-*   **Planning**: If this agent's `yaml_definition.reasoning` is `true` in `agent_cadre`, add `planning_config=PlanningConfig()`. NEVER pass `reasoning=` (deprecated).
-*   **Iteration cap**: Always `max_iter=12`. This bounds each task's tool-calling loop so local models with small context windows finish instead of re-searching after every context summarization.
+*   **Planning**: If this agent's `yaml_definition.reasoning` is `true` in `agent_cadre`, add `planning_config=PlanningConfig(max_steps=8, max_step_iterations=6, reasoning_effort="low")` with exactly these arguments. NEVER use a bare `PlanningConfig()`: its defaults (up to 20 plan steps plus replans, 15 LLM iterations per step, and an extra observer LLM call after every step) are not bounded by `max_iter`, and a single planned task then runs for over an hour on a local model. NEVER pass `reasoning=` (deprecated).
+*   **Iteration cap**: Always `max_iter=12`. This bounds each task's tool-calling loop so local models with small context windows finish instead of re-searching after every context summarization (planned steps are bounded by `max_step_iterations` instead).
 *   **Verbose**: Always `verbose=True`.
 
 **Example:**
@@ -191,7 +319,7 @@ Iterate through `agent_cadre`.
             config=self.agents_config['news_researcher'],
             llm=qwen3_8_27b_mlx_llm,
             mcps=[search_crawl_mcp, time_mcp],
-            planning_config=PlanningConfig(),
+            planning_config=PlanningConfig(max_steps=8, max_step_iterations=6, reasoning_effort="low"),
             max_iter=12,
             verbose=True,
         )
@@ -232,7 +360,7 @@ Assemble the crew using the defined agents and tasks.
 *   **Manager LLM**: ONLY if `selected_process` is `Process.hierarchical`, add `manager_llm=<sanitized_llm_id>_llm`, choosing an `llm_registry` entry with `reasoner: true`. NEVER include `manager_llm` for `Process.sequential`.
 *   **Memory**: Use `crew_memory.activation`. When `true`: `memory=True` plus `embedder={"provider": "onnx"}` (and include the memory-only block from Section 1). When `false`: `memory=False` and no `embedder=`.
 *   **Verbose**: `verbose=True` is MANDATORY (the application parses task output lines from stdout).
-*   **Callbacks**: ALWAYS register the module-level functions: `step_callback=log_step, task_callback=log_task`.
+*   **Callbacks**: ALWAYS register `task_callback=log_task` (Section 5). NEVER pass `step_callback=` — step activity comes from the module-level `crew_activity_listener`.
 
 **Example (sequential, memory off):**
 ```python
@@ -244,7 +372,6 @@ Assemble the crew using the defined agents and tasks.
             process=Process.sequential,
             memory=False,
             verbose=True,
-            step_callback=log_step,
             task_callback=log_task,
         )
 ```

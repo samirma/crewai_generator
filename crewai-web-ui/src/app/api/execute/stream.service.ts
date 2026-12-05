@@ -1,188 +1,211 @@
 import { Buffer } from 'buffer';
+import { Writable } from 'stream';
+import { StringDecoder } from 'string_decoder';
+import type Docker from 'dockerode';
 import { processDockerStreamAndFinalize } from './executionResult.service';
-import { ExecutionResult, StageOutput } from './types'; // ExecutePythonScriptSetupResult is not directly used here
+import { ExecutionResult, StageOutput } from './types';
+import { LineSplitter, STREAM_PREFIX, controlFrame, logFrames } from '../../../utils/executionStream';
 
-// We are using 'any' for container type for now to avoid direct dockerode dependency here.
-// The actual type is Docker.Container.
-// NodeJS.ReadableStream is generally available in Node environments.
+// Markers printed by workspace/run_crew.sh and run_streamlit.sh (a contract with those scripts).
+const PRE_DOCKER_START_MARKER = "--- Running pre_docker_run.sh ---";
+const PRE_DOCKER_END_MARKER_PREFIX = "--- pre_docker_run.sh finished with exit code ";
+const PRE_DOCKER_SKIP_MARKER = "--- /workspace/pre_docker_run.sh not found, skipping. ---";
 
-import Docker from 'dockerode';
+// Used only when the container's exit code can't be read (e.g. it was already auto-removed).
+const SUCCESS_MARKERS = [
+  "Crew Execution successful",
+  "--- Main script finished with exit code 0 ---",
+  "--- Streamlit script finished with exit code 0 ---",
+];
+
+/** Enqueue that becomes a no-op once the client has gone away (reload, closed tab). */
+export function createSafeEnqueue(controller: ReadableStreamDefaultController): (text: string) => void {
+  let closed = false;
+  return (text: string) => {
+    if (closed || !text) return;
+    try {
+      controller.enqueue(text);
+    } catch {
+      closed = true;
+    }
+  };
+}
+
+/** Tracks whether the current line belongs to pre_docker_run.sh, line by line. */
+function createPreDockerClassifier() {
+  let inPreDockerScript = false;
+  let preDockerScriptFinished = false;
+  return (line: string): boolean => {
+    if (!preDockerScriptFinished) {
+      if (line.includes(PRE_DOCKER_START_MARKER)) {
+        inPreDockerScript = true;
+      }
+      if (line.includes(PRE_DOCKER_SKIP_MARKER)) {
+        preDockerScriptFinished = true;
+        inPreDockerScript = false;
+      }
+      if (inPreDockerScript && line.startsWith(PRE_DOCKER_END_MARKER_PREFIX)) {
+        inPreDockerScript = false;
+        preDockerScriptFinished = true;
+      }
+    }
+    return inPreDockerScript;
+  };
+}
+
+/**
+ * Streams a Docker multiplexed stdout/stderr stream (from `container.attach` or
+ * `container.logs({ follow: true })`) to the client as one prefixed frame per line, then sends
+ * the final `RESULT:` frame once the stream ends.
+ */
 export function streamDockerLogsToController(
   controller: ReadableStreamDefaultController,
   dockerStream: NodeJS.ReadableStream,
-  container: Docker.Container, // Should be Docker.Container
+  container: Docker.Container,
   preHostRunResult: StageOutput,
   setupOverallStatus: 'success' | 'failure',
   setupError: string | undefined,
   retrievedDockerCommand: string | undefined,
-  scriptStartTime: number // Added to receive the start time
+  scriptStartTime: number
 ): void {
-  // start(controller) logic moved here
+  const enqueue = createSafeEnqueue(controller);
+  let finished = false;
+  const close = () => {
+    try {
+      controller.close();
+    } catch {
+      // already closed or cancelled by the client
+    }
+  };
 
   if (retrievedDockerCommand) {
-    controller.enqueue(`DOCKER_COMMAND: ${retrievedDockerCommand}\n`);
+    enqueue(controlFrame(STREAM_PREFIX.DOCKER_COMMAND, retrievedDockerCommand));
   }
+
+  // Start waiting right away: once the container exits, AutoRemove may delete it before a
+  // wait() issued after the stream ends could reach the daemon.
+  const exitCodePromise: Promise<number | null> = container.wait().then(
+    (res: { StatusCode: number }) => res.StatusCode,
+    (err: Error) => {
+      console.warn("container.wait() failed; exit code will be inferred from output:", err.message);
+      return null;
+    }
+  );
 
   const stdoutChunks: Buffer[] = [];
   const stderrChunks: Buffer[] = [];
+  const isPreDockerLine = createPreDockerClassifier();
 
-  // Markers for pre-Docker script log differentiation
-  const PRE_DOCKER_START_MARKER = "--- Running pre_docker_run.sh ---";
-  const PRE_DOCKER_END_MARKER_PREFIX = "--- pre_docker_run.sh finished with exit code ";
-  const PRE_DOCKER_SKIP_MARKER = "--- /workspace/pre_docker_run.sh not found, skipping. ---";
+  const makeSink = (isStderr: boolean) => {
+    const decoder = new StringDecoder('utf8');
+    const splitter = new LineSplitter();
+    const chunks = isStderr ? stderrChunks : stdoutChunks;
 
-  let inPreDockerScript = false;
-  let preDockerScriptFinished = false;
-
-  dockerStream!.on('data', (chunk: Buffer) => {
-    try {
-      if (chunk.length > 8) {
-        const type = chunk[0]; // 1 for stdout, 2 for stderr
-        const payload = chunk.slice(8);
-        const payloadString = payload.toString('utf-8');
-
-        // Server-side console logging (remains unchanged)
-        if (type === 2) { // stderr
-          console.log(` [31m%s [0m`, payloadString.endsWith('\n') ? payloadString.slice(0, -1) : payloadString);
-        } else { // stdout
-          console.log(payloadString.endsWith('\n') ? payloadString.slice(0, -1) : payloadString);
-        }
-
-        // Logic to identify pre-Docker script phase
-        if (!preDockerScriptFinished) {
-          if (payloadString.includes(PRE_DOCKER_START_MARKER)) {
-            inPreDockerScript = true;
-          }
-          if (payloadString.includes(PRE_DOCKER_SKIP_MARKER)) {
-            preDockerScriptFinished = true; // Script is skipped
-            inPreDockerScript = false; // Ensure not in pre-docker if skipped
-          }
-          // Check if the payloadString itself starts with the end marker prefix,
-          // not just contains it, to avoid partial matches within log lines.
-          if (inPreDockerScript && payloadString.startsWith(PRE_DOCKER_END_MARKER_PREFIX)) {
-            inPreDockerScript = false;
-            preDockerScriptFinished = true;
-          }
-        }
-
-        // Client-side enqueue logic with prefixing
-        if (inPreDockerScript) {
-          if (type === 1) { // stdout from pre-docker script
-            controller.enqueue(`PRE_DOCKER_LOG: ${payloadString}`);
-            stdoutChunks.push(payload); // Still collect for final processing
-          } else if (type === 2) { // stderr from pre-docker script
-            controller.enqueue(`PRE_DOCKER_ERROR: ${payloadString}`);
-            stderrChunks.push(payload); // Still collect for final processing
-          } else { // Should not happen with Docker's TTY stream format
-            controller.enqueue(`PRE_DOCKER_UNKNOWN_TYPE_${type}: ${payloadString}`);
-            stdoutChunks.push(payload);
-          }
-        } else { // Main script logs or logs after pre-docker script finished/skipped
-          if (type === 1) { // stdout
-            controller.enqueue(`LOG: ${payloadString}`);
-            stdoutChunks.push(payload);
-          } else if (type === 2) { // stderr
-            controller.enqueue(`LOG_ERROR: ${payloadString}`);
-            stderrChunks.push(payload);
-          } else { // Should not happen
-            controller.enqueue(`LOG_UNKNOWN_TYPE_${type}: ${payloadString}`);
-            stdoutChunks.push(payload);
-          }
-        }
-      } else { // For very short/raw chunks
-        const rawChunkStr = chunk.toString('utf-8');
-        console.log(rawChunkStr.endsWith('\n') ? rawChunkStr.slice(0, -1) : rawChunkStr); // Server log
-        // For client, decide if these raw chunks also need pre-docker prefixing,
-        // though they are less likely to contain the markers.
-        // For now, assume they are part of the current phase.
-        if (inPreDockerScript) {
-          controller.enqueue(`PRE_DOCKER_LOG_RAW: ${rawChunkStr}`);
-        } else {
-          controller.enqueue(`LOG_RAW: ${rawChunkStr}`);
-        }
-        // Collect raw chunks based on current phase understanding, or just always to stdoutChunks
-        // This part might need refinement if raw chunks are common and need strict separation
-        if (inPreDockerScript && chunk[0] === 2) stderrChunks.push(chunk); else stdoutChunks.push(chunk);
+    const emit = (lines: string[]) => {
+      let out = '';
+      for (const line of lines) {
+        const inPre = isPreDockerLine(line);
+        const prefix = inPre
+          ? (isStderr ? STREAM_PREFIX.PRE_DOCKER_ERROR : STREAM_PREFIX.PRE_DOCKER_LOG)
+          : (isStderr ? STREAM_PREFIX.LOG_ERROR : STREAM_PREFIX.LOG);
+        out += logFrames(prefix, [line]);
       }
-    } catch (e) {
-      const error = e as Error;
-      console.error("Error processing chunk for client stream or server log:", error);
-      // Send error with context if possible
-      const errorPrefix = inPreDockerScript ? "PRE_DOCKER_ERROR" : "LOG_ERROR";
-      controller.enqueue(`${errorPrefix}: Error processing Docker log chunk: ${error.message}`);
-    }
-  });
+      enqueue(out);
+    };
 
-  dockerStream!.on('end', async () => {
+    const writable = new Writable({
+      write(chunk: Buffer, _encoding, callback) {
+        try {
+          chunks.push(chunk);
+          const text = decoder.write(chunk);
+          if (isStderr) {
+            console.log(`\x1b[31m%s\x1b[0m`, text.endsWith('\n') ? text.slice(0, -1) : text);
+          } else {
+            console.log(text.endsWith('\n') ? text.slice(0, -1) : text);
+          }
+          emit(splitter.push(text));
+        } catch (e) {
+          const error = e as Error;
+          console.error("Error processing Docker log chunk:", error);
+          enqueue(logFrames(STREAM_PREFIX.LOG_ERROR, [`Error processing Docker log chunk: ${error.message}`]));
+        }
+        callback();
+      },
+    });
+
+    const flush = () => emit([...splitter.push(decoder.end()), ...splitter.flush()]);
+    return { writable, flush };
+  };
+
+  const stdoutSink = makeSink(false);
+  const stderrSink = makeSink(true);
+
+  // Docker frames can be split across, or packed into, 'data' events; demuxStream buffers them.
+  container.modem.demuxStream(dockerStream, stdoutSink.writable, stderrSink.writable);
+
+  dockerStream.on('end', async () => {
+    if (finished) return;
+    finished = true;
     try {
-      console.log("Docker stream ended. Waiting for container to exit...");
-      // container is 'any' here, but it should have a 'wait' method if it's a Dockerode container object
-      const waitResponse = await container.wait();
-      const containerStatusCode = waitResponse.StatusCode;
-      console.log(`Container exited with status code: ${containerStatusCode}.`);
+      stdoutSink.flush();
+      stderrSink.flush();
 
+      console.log("Docker stream ended. Waiting for container to exit...");
       const containerStdout = Buffer.concat(stdoutChunks).toString('utf-8');
       const containerStderr = Buffer.concat(stderrChunks).toString('utf-8');
+
+      let containerStatusCode = await exitCodePromise;
+      if (containerStatusCode === null) {
+        containerStatusCode = SUCCESS_MARKERS.some(m => containerStdout.includes(m)) ? 0 : 1;
+      }
+      console.log(`Container exited with status code: ${containerStatusCode}.`);
 
       const finalResult = await processDockerStreamAndFinalize(
         containerStdout,
         containerStderr,
         containerStatusCode,
         preHostRunResult,
-        setupOverallStatus, // Status from pre-host run and docker build
-        setupError          // Error from pre-host run and docker build
+        setupOverallStatus,
+        setupError
       );
 
-      const scriptEndTime = Date.now();
-      const scriptExecutionDuration = parseFloat(((scriptEndTime - scriptStartTime) / 1000).toFixed(2));
-      const resultPayload = {
-        ...finalResult,
-        scriptExecutionDuration: scriptExecutionDuration,
-      };
-
-      controller.enqueue(`RESULT: ${JSON.stringify(resultPayload)}`);
-      controller.close();
+      const scriptExecutionDuration = parseFloat(((Date.now() - scriptStartTime) / 1000).toFixed(2));
+      enqueue(controlFrame(STREAM_PREFIX.RESULT, JSON.stringify({ ...finalResult, scriptExecutionDuration })));
     } catch (e) {
       const error = e as Error;
       console.error("Error in stream 'end' processing or finalization:", error);
-      const scriptEndTime = Date.now();
-      const scriptExecutionDuration = parseFloat(((scriptEndTime - scriptStartTime) / 1000).toFixed(2));
-      // Send a final error to the client if possible
+      const scriptExecutionDuration = parseFloat(((Date.now() - scriptStartTime) / 1000).toFixed(2));
       const errorResult: ExecutionResult = {
         overallStatus: 'failure',
         error: `Error during final processing: ${error.message}`,
         preHostRun: preHostRunResult,
         preDockerRun: { stdout: Buffer.concat(stdoutChunks).toString('utf-8'), stderr: Buffer.concat(stderrChunks).toString('utf-8'), status: 'failure', error: `Error during final processing: ${error.message}` },
         mainScript: { stdout: '', stderr: '', status: 'failure', error: `Error during final processing: ${error.message}` },
-        scriptExecutionDuration: scriptExecutionDuration, // Include duration in error
+        scriptExecutionDuration,
       };
-      try {
-        controller.enqueue(`RESULT: ${JSON.stringify(errorResult)}`);
-      } catch (enqueueError) {
-        console.error("Failed to enqueue final error result:", enqueueError);
-      }
-      controller.close();
+      enqueue(controlFrame(STREAM_PREFIX.RESULT, JSON.stringify(errorResult)));
     }
+    close();
   });
 
-  dockerStream!.on('error', (err) => {
+  dockerStream.on('error', (err: Error) => {
     console.error("Docker stream error:", err);
-    const scriptEndTime = Date.now();
-    const scriptExecutionDuration = parseFloat(((scriptEndTime - scriptStartTime) / 1000).toFixed(2));
-    // Try to send an error message over the stream before closing it with an error.
+    if (finished) return;
+    finished = true;
+    const scriptExecutionDuration = parseFloat(((Date.now() - scriptStartTime) / 1000).toFixed(2));
     const errorResult: ExecutionResult = {
       overallStatus: 'failure',
       error: `Docker stream error: ${err.message}`,
       preHostRun: preHostRunResult,
       preDockerRun: { stdout: Buffer.concat(stdoutChunks).toString('utf-8'), stderr: Buffer.concat(stderrChunks).toString('utf-8'), status: 'failure', error: `Docker stream error: ${err.message}` },
       mainScript: { stdout: '', stderr: '', status: 'not_run' },
-      scriptExecutionDuration: scriptExecutionDuration, // Include duration in error
+      scriptExecutionDuration,
     };
+    enqueue(controlFrame(STREAM_PREFIX.RESULT, JSON.stringify(errorResult)));
     try {
-      controller.enqueue(`RESULT: ${JSON.stringify(errorResult)}`);
-    } catch (enqueueError) {
-       console.error("Failed to enqueue stream error result:", enqueueError);
+      controller.error(err);
+    } catch {
+      // already closed or cancelled by the client
     }
-    controller.error(err); // Close the stream with an error
   });
 }

@@ -12,7 +12,7 @@
         "description": "Local Qwen3.8 27B (dflash2 GGUF) served by a llama.cpp server (OpenAI-compatible API on port 8000). Text-only. Alternative local model when Ollama is not available."
       },
       "constructor_args": {
-        "model": "openai/qwen3.8-27b-dflash2",
+        "model": "openai/unsloth/Qwen4-35B-A3B-GGUF:UD-IQ2_XXS",
         "timeout": 600,
         "api_key": "LOCAL_API_KEY",
         "base_url": "http://host.docker.internal:8000/v1",

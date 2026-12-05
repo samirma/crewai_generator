@@ -26,16 +26,18 @@ It must include the `[project]` section with standard metadata.
 The `dependencies` array inside `[project]` must include:
 
 **Mandatory Dependencies** (Must always be present):
-*   "crewai[google-genai,tools]==1.15.41"
-*   "crewai-tools[mcp]==1.15.41"
+*   "crewai[chromadb,google-genai,tools]==1.15.50"
+*   "crewai-tools[mcp]==1.15.50"
 *   "python-dotenv"
-*   "fastmcp>=3.4,<4"
-*   "mcp-server-time<2026.11.11"
+*   "fastmcp>=3.4.13,<4"
+*   "mcp-server-time==2026.10.10"
 *   "litellm>=1.80.9"
 *   "zeroconf"
 *   "ollama"
 *   "streamlit"
 *   "pypandoc"
+
+Copy these pins exactly. Do NOT add, loosen or re-pin `mcp`, `fastmcp`, `mcp-server-time` or `chromadb`: crewai 1.15.50 requires `mcp<2`, while fastmcp 4.x and mcp-server-time 2026.10.19+ require `mcp>=2`; `chromadb` already comes from the `crewai[chromadb]` extra.
 
 **Extra Dependencies**:
 *   You should evaluate the imports and identify any other and only the external python libraries you need to run the code.
