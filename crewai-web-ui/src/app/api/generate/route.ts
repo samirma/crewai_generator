@@ -3,9 +3,19 @@ import fs from 'fs/promises';
 import path from 'path';
 import { interactWithLLM } from './llm.service';
 import { parseFileBlocks } from '../../../utils/fileParser';
+import { isWithin } from '../../../utils/projectPaths';
 
 const WORKSPACE_DIR = path.join(process.cwd(), '..', 'workspace');
 const GENERATED_DIR = path.join(WORKSPACE_DIR, 'crewai_generated');
+
+/** Absolute path under crewai_generated/ for a phase filePath or an LLM [START_FILE:...] name. */
+function resolveGeneratedPath(relativePath: string): string {
+  const absolutePath = path.resolve(GENERATED_DIR, relativePath);
+  if (absolutePath === GENERATED_DIR || !isWithin(GENERATED_DIR, absolutePath)) {
+    throw new Error(`Refusing to write outside crewai_generated/: ${relativePath}`);
+  }
+  return absolutePath;
+}
 
 async function ensureDirectoryExists(dir: string) {
   try {
@@ -57,7 +67,7 @@ export async function POST(request: Request) {
       }
 
       if (filePath && outputType === 'file') {
-        const absolutePath = path.join(GENERATED_DIR, filePath);
+        const absolutePath = resolveGeneratedPath(filePath);
         await ensureDirectoryExists(path.dirname(absolutePath));
         const fileBlocks = parseFileBlocks(llmResponseText);
         const contentToWrite = fileBlocks.length > 0 ? fileBlocks[0].content : llmResponseText;
@@ -65,8 +75,9 @@ export async function POST(request: Request) {
         console.log(`Successfully wrote file: ${absolutePath}`);
       } else if (outputType === 'directory') {
         const fileBlocks = parseFileBlocks(llmResponseText);
-        for (const file of fileBlocks) {
-          const absolutePath = path.join(GENERATED_DIR, file.name);
+        // Validate every path before writing any, so a bad block cannot leave a half-written set.
+        const targets = fileBlocks.map(file => ({ file, absolutePath: resolveGeneratedPath(file.name) }));
+        for (const { file, absolutePath } of targets) {
           await ensureDirectoryExists(path.dirname(absolutePath));
           await fs.writeFile(absolutePath, file.content);
           console.log(`Successfully wrote file: ${absolutePath}`);

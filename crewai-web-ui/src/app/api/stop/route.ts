@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server';
 import { execFile } from 'child_process';
 import util from 'util';
-import { PROJECT_NAME_RE, isProjectContainerName } from '@/utils/executionStream';
+import { PROJECT_NAME_RE, isProjectContainerName, parseRunnerContainerName } from '@/utils/executionStream';
 
 const execFileAsync = util.promisify(execFile);
 
@@ -21,6 +21,19 @@ async function findProjectContainers(projectName: string): Promise<string[]> {
         .map(line => line.trim().split(/\s+/))
         .filter(([id, name]) => id && name && isProjectContainerName(name, projectName))
         .map(([id]) => id);
+}
+
+/**
+ * Full ID of the container `ref` names, if it is an execution container (of `projectName`, when
+ * given). Throws when docker cannot find it; returns null when it is some other container, so
+ * this route never removes MCP services or anything else on the host.
+ */
+async function resolveRunnerContainer(ref: string, projectName?: string): Promise<string | null> {
+    const { stdout } = await execFileAsync('docker', ['inspect', '--format', '{{.Id}} {{.Name}}', ref]);
+    const [id, name] = stdout.trim().split(/\s+/);
+    const parsed = name ? parseRunnerContainerName(name) : null;
+    if (!id || !parsed || (projectName && parsed.projectName !== projectName)) return null;
+    return id;
 }
 
 async function removeContainers(ids: string[]): Promise<void> {
@@ -45,6 +58,11 @@ function failure(error: unknown) {
  * container fails, e.g. a stale ID), removes every running execution container of that project.
  */
 export async function POST(req: Request) {
+    // A JSON content type cannot be sent cross-site without a CORS preflight, which this route
+    // does not answer, so other web pages cannot trigger a stop.
+    if (!req.headers.get('content-type')?.toLowerCase().startsWith('application/json')) {
+        return NextResponse.json({ error: "Content-Type must be application/json" }, { status: 415 });
+    }
     let body: { containerId?: unknown; projectName?: unknown };
     try {
         body = await req.json();
@@ -67,7 +85,11 @@ export async function POST(req: Request) {
 
     if (hasContainerId) {
         try {
-            await removeContainers([containerId as string]);
+            const id = await resolveRunnerContainer(containerId as string, projectName as string | undefined);
+            if (!id) {
+                return NextResponse.json({ error: "Not an execution container of this project" }, { status: 403 });
+            }
+            await removeContainers([id]);
             return NextResponse.json({ message: "Container stopped successfully", removed: [containerId] });
         } catch (error) {
             if (!hasProjectName) return failure(error);

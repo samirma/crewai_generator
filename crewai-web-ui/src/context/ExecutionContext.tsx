@@ -317,6 +317,8 @@ export const ExecutionProvider = ({ children }: { children: ReactNode }) => {
     }, [clearLog]);
 
     const handleExecuteScript = useCallback(async (projectName: string = 'default', scriptName?: string) => {
+        // One run per project: a second stream would share (and clobber) this project's state and log.
+        if (activeStreamsRef.current.has(projectName)) return;
         const startTime = Date.now();
         clearLog(projectName);
         stopRequestedRef.current.delete(projectName);

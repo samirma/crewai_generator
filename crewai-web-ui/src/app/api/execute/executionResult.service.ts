@@ -34,8 +34,11 @@ export async function processDockerStreamAndFinalize(
   const PRE_DOCKER_START_MARKER = "--- Running pre_docker_run.sh ---";
   const PRE_DOCKER_END_MARKER = "--- pre_docker_run.sh finished with exit code 0 ---";
   const PRE_DOCKER_SKIP_MARKER = "--- /workspace/pre_docker_run.sh not found, skipping. ---";
-  const MAIN_SCRIPT_START_MARKER = "--- Running main script ---";
-  const MAIN_SCRIPT_END_MARKER = "--- Main script finished with exit code 0 ---";
+  // run_crew.sh and run_streamlit.sh announce their main stage differently.
+  const MAIN_SCRIPT_MARKERS = [
+    { start: "--- Running main script ---", end: "--- Main script finished with exit code 0 ---" },
+    { start: "--- Running Streamlit app ---", end: "--- Streamlit script finished with exit code 0 ---" },
+  ];
 	const CREW_SUCCESS_MARKER = "Crew Execution successful";
 	const CREW_ERROR_MARKER = "Crew Execution failed";
 
@@ -73,12 +76,13 @@ export async function processDockerStreamAndFinalize(
 
   // Main Script Parsing
   if (result.preDockerRun && result.preDockerRun.status !== 'failure') {
-    const mainScriptStartIdx = mainScriptOutputCandidate.indexOf(MAIN_SCRIPT_START_MARKER);
-    if (mainScriptStartIdx !== -1) {
+    const markers = MAIN_SCRIPT_MARKERS.find(m => mainScriptOutputCandidate.includes(m.start));
+    const mainScriptStartIdx = markers ? mainScriptOutputCandidate.indexOf(markers.start) : -1;
+    if (markers && mainScriptStartIdx !== -1) {
       if (result.mainScript) {
         result.mainScript.status = 'running';
-        const mainScriptContentStart = mainScriptStartIdx + MAIN_SCRIPT_START_MARKER.length;
-        const mainScriptEndIdx = mainScriptOutputCandidate.indexOf(MAIN_SCRIPT_END_MARKER, mainScriptContentStart);
+        const mainScriptContentStart = mainScriptStartIdx + markers.start.length;
+        const mainScriptEndIdx = mainScriptOutputCandidate.indexOf(markers.end, mainScriptContentStart);
         result.mainScript.stdout = mainScriptOutputCandidate.substring(mainScriptContentStart).trim();
 
         if (mainScriptEndIdx !== -1) {

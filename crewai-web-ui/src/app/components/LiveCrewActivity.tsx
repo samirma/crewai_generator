@@ -27,8 +27,13 @@ const LiveCrewActivity = ({
 
     useEffect(() => {
         let cancelled = false;
+        let inFlight = false;
 
         const fetchExecutionLog = async () => {
+            // Skip a tick while the previous poll is pending, so a slow, older response
+            // cannot land after a newer one.
+            if (inFlight) return;
+            inFlight = true;
             try {
                 let url = `/api/project-structure?file=execution_log.json`;
                 if (projectName) url += `&project=${encodeURIComponent(projectName)}`;
@@ -41,6 +46,7 @@ const LiveCrewActivity = ({
                 } else if (res.ok) {
                     setLogMissing(false);
                     const text = await res.text();
+                    if (cancelled) return;
                     const lines = text.trim().split('\n');
                     const parsedEvents = lines.map((line, idx) => {
                         try {
@@ -57,6 +63,8 @@ const LiveCrewActivity = ({
                 }
             } catch {
                 // ignore errors during poll
+            } finally {
+                inFlight = false;
             }
         };
 

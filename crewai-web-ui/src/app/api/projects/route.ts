@@ -4,6 +4,7 @@ import fs from 'fs/promises';
 import path from 'path';
 import toml from '@iarna/toml';
 import * as yaml from 'js-yaml';
+import { PROJECT_NAME_RE } from '@/utils/executionStream';
 
 export async function GET() {
   const projectsDir = path.resolve(process.cwd(), '..', 'projects');
@@ -13,7 +14,7 @@ export async function GET() {
     try {
       await fs.access(projectsDir);
     } catch {
-      await fs.mkdir(projectsDir);
+      await fs.mkdir(projectsDir, { recursive: true });
     }
 
     const files = await fs.readdir(projectsDir, { withFileTypes: true });
@@ -59,12 +60,8 @@ export async function DELETE(req: Request) {
   try {
     const { name } = await req.json();
 
-    if (!name || typeof name !== 'string') {
-      return NextResponse.json({ error: "Invalid project name" }, { status: 400 });
-    }
-
-    // Basic sanitization (prevent traversing up directories)
-    if (name.includes('..') || name.includes('/') || name.includes('\\')) {
+    // Same charset /api/save enforces; also rejects ".", which would resolve to projects/ itself
+    if (typeof name !== 'string' || !PROJECT_NAME_RE.test(name)) {
       return NextResponse.json({ error: "Invalid project name" }, { status: 400 });
     }
 

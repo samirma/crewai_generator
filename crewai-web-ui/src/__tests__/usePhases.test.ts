@@ -324,4 +324,38 @@ describe('usePhases', () => {
       });
     });
   }, 10000);
+  it('keeps sibling results and stays loading when a parallel phase fails', async () => {
+    const resolvers = new Map<number, (value: unknown) => void>();
+    mockGenerateApi.mockImplementation(({ runPhase }) => {
+      if (runPhase <= 2) return Promise.resolve({ isSuccess: true, result: { output: `Output ${runPhase}`, duration: 1 } });
+      if (runPhase === 5) return Promise.resolve({ isSuccess: false, errorMessage: 'tool selection failed' });
+      return new Promise(resolve => resolvers.set(runPhase, resolve));
+    });
+    const { result } = renderHook(() =>
+      usePhases('initial', 'model', mockPlayLlmSound, mockGenerateApi, jest.fn())
+    );
+
+    let runPromise: Promise<boolean> | undefined;
+    act(() => {
+      runPromise = result.current.handleRunAllPhasesInParallel();
+    });
+    // Phase 5 failed while 3, 4, 7 and 8 are still in flight.
+    await waitFor(() => expect(result.current.phases.find(p => p.id === 5)?.status).toBe('failed'));
+    await waitFor(() => expect(resolvers.size).toBe(4));
+    expect(result.current.isRunAllLoading).toBe(true);
+
+    await act(async () => {
+      resolvers.forEach((resolve, id) => resolve({ isSuccess: true, result: { output: `Output ${id}`, duration: 1 } }));
+      expect(await runPromise).toBe(false);
+    });
+
+    const byId = (id: number) => result.current.phases.find(p => p.id === id);
+    for (const id of [3, 4, 7, 8]) {
+      expect(byId(id)?.status).toBe('completed');
+      expect(byId(id)?.output).toBe(`Output ${id}`);
+    }
+    expect(byId(5)?.status).toBe('failed');
+    expect(byId(9)?.status).toBe('pending');
+    expect(result.current.isRunAllLoading).toBe(false);
+  });
 });

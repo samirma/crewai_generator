@@ -1,8 +1,7 @@
 import { NextResponse } from 'next/server';
 import fs from 'fs/promises';
 import path from 'path';
-
-const WORKSPACE_DIR = path.join(process.cwd(), '..', 'workspace');
+import { isWithin, resolveProjectRoot } from '@/utils/projectPaths';
 
 const getMimeType = (ext: string) => {
     const map: Record<string, string> = {
@@ -32,9 +31,9 @@ export async function GET(request: Request) {
         return new Response('File parameter is required', { status: 400 });
     }
 
-    let baseDir = WORKSPACE_DIR;
-    if (projectName) {
-        baseDir = path.join(process.cwd(), '..', 'projects', projectName);
+    const baseDir = resolveProjectRoot(projectName);
+    if (!baseDir) {
+        return new Response('Invalid project name', { status: 400 });
     }
 
     // Handle paths that might start with /workspace/ which is the docker internal path
@@ -51,7 +50,7 @@ export async function GET(request: Request) {
     const filePath = path.resolve(baseDir, relativePath);
 
     // Security check: ensure the resolved path is within the baseDir
-    if (!filePath.startsWith(baseDir)) {
+    if (!isWithin(baseDir, filePath)) {
         return new Response('Access denied', { status: 403 });
     }
 

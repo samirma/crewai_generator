@@ -124,8 +124,10 @@ export async function executePythonScript(controller?: ReadableStreamDefaultCont
     const scriptToRun = scriptName || 'run_crew.sh';
     const dockerCommand = `/bin/sh /workspace/${scriptToRun}`;
     const containerName = `python-runner-${projectName || 'default'}-${Date.now()}`;
+    let container: Docker.Container | undefined;
+    let stream: NodeJS.ReadWriteStream | undefined;
     try {
-      const container = await docker.createContainer({
+      container = await docker.createContainer({
         Image: imageName,
         name: containerName,
         Cmd: ['/bin/sh', '-c', dockerCommand],
@@ -139,7 +141,7 @@ export async function executePythonScript(controller?: ReadableStreamDefaultCont
         Tty: false,
       });
 
-      const stream = await container.attach({ stream: true, stdout: true, stderr: true });
+      stream = await container.attach({ stream: true, stdout: true, stderr: true });
 
       // Start the container before returning the stream
       await container.start();
@@ -155,8 +157,13 @@ export async function executePythonScript(controller?: ReadableStreamDefaultCont
       console.error("Error setting up or starting Docker container:", error);
       overallStatus = 'failure';
       topLevelError = `Docker container setup/start error: ${error.message}`;
-      // Try to get ID if container was created but failed to start/attach?? 
-      // types declare containerId as optional, so it's fine if undefined.
+      // AutoRemove only applies to a container that started: clean up one that was created
+      // but failed to attach or start, and close its attach socket.
+      (stream as unknown as { destroy?: () => void } | undefined)?.destroy?.();
+      if (container) {
+        await container.remove({ force: true }).catch((removeErr: Error) =>
+          console.warn(`Could not remove container ${containerName} after failed start:`, removeErr.message));
+      }
       return { preHostRunResult, overallStatus, error: topLevelError, dockerCommand }; // Return dockerCommand even on error
     }
 

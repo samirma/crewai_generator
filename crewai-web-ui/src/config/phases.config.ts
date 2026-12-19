@@ -71,9 +71,16 @@ const createPhaseState = (config: PhaseStateConfig): PhaseState => {
 // Helper function to clean JSON string from markdown
 const cleanJsonString = (jsonString: string): string => {
   if (!jsonString) return "{}";
-  const match = jsonString.match(/```json\n([\s\S]*?)\n```/);
+  // Tolerates ```JSON, a bare ``` fence, \r\n line endings and a missing newline before the closing fence.
+  const match = jsonString.match(/```(?:json)?[ \t]*\r?\n([\s\S]*?)\s*```/i);
   if (match && match[1]) {
     return match[1];
+  }
+  // No fence: take the outermost object if there is prose around it.
+  const start = jsonString.indexOf('{');
+  const end = jsonString.lastIndexOf('}');
+  if (start !== -1 && end > start) {
+    return jsonString.slice(start, end + 1);
   }
   return jsonString;
 };

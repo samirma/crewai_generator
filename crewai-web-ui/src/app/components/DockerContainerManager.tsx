@@ -82,7 +82,8 @@ export default function DockerContainerManager({ projectContainerIds = [] }: Doc
   }, []);
 
   const runningContainers = containers.filter(c => c.state === 'running');
-  const isAppContainer = (containerId: string) => projectContainerIds.includes(containerId);
+  // /api/containers returns 12-char short IDs; CONTAINER_ID frames carry the full 64-char ID.
+  const isAppContainer = (containerId: string) => projectContainerIds.some(id => id.startsWith(containerId));
 
   return (
     <section className="bg-white dark:bg-slate-800 p-6 rounded-xl shadow-lg mb-8 border border-slate-200 dark:border-slate-700">

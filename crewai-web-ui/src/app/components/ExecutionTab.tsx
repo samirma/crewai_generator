@@ -46,7 +46,7 @@ const ExecutionTab = ({
   isExecutingStreamlit = false,
   isLlmTimerRunning,
   handleExecuteScript,
-  handleExecuteStreamlit = () => { },
+  handleExecuteStreamlit,
   stopExecution,
   finalExecutionStatus,
   hasExecutionAttempted,
@@ -119,7 +119,7 @@ const ExecutionTab = ({
         <button
           type="button"
           onClick={handleExecuteScript}
-          disabled={isExecutingScript || isLlmTimerRunning}
+          disabled={isExecutingScript || isExecutingStreamlit || isLlmTimerRunning}
           className="flex-1 bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-lg px-6 py-3 rounded-xl shadow-lg transition duration-200 ease-in-out transform hover:scale-105 disabled:opacity-50 disabled:bg-gray-400 focus:ring-4 focus:ring-indigo-300 focus:outline-none dark:focus:ring-indigo-800 flex items-center justify-center gap-2 mb-6"
         >
           {isExecutingScript ? (
@@ -132,10 +132,11 @@ const ExecutionTab = ({
             </span>
           ) : 'Run'}
         </button>
+        {handleExecuteStreamlit && (
         <button
           type="button"
           onClick={handleExecuteStreamlit}
-          disabled={isExecutingStreamlit}
+          disabled={isExecutingScript || isExecutingStreamlit || isLlmTimerRunning}
           className="flex-1 bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-lg px-6 py-3 rounded-xl shadow-lg transition duration-200 ease-in-out transform hover:scale-105 disabled:opacity-50 disabled:bg-gray-400 focus:ring-4 focus:ring-indigo-300 focus:outline-none dark:focus:ring-indigo-800 flex items-center justify-center gap-2 mb-6"
         >
           {isExecutingStreamlit ? (
@@ -148,6 +149,7 @@ const ExecutionTab = ({
             </span>
           ) : 'Run Streamlit'}
         </button>
+        )}
 
         {isExecutingScript && stopExecution && (
           <button

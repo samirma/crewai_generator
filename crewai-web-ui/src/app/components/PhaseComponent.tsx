@@ -13,6 +13,8 @@ interface PhaseComponentProps {
   prompt: string;
   setPrompt: (value: string) => void;
   isExecutingScript: boolean;
+  /** A Run All is in progress: a single-phase run would race with (and overwrite) it. */
+  isRunAllLoading?: boolean;
   onRunPhase: () => void;
   duration: number | null;
   tokensPerSecond: number | null;
@@ -74,6 +76,7 @@ const PhaseComponent = ({
   prompt,
   setPrompt,
   isExecutingScript,
+  isRunAllLoading = false,
   onRunPhase,
   duration,
   input,
@@ -143,7 +146,7 @@ const PhaseComponent = ({
 
           <button
             onClick={onRunPhase}
-            disabled={status === 'running'}
+            disabled={status === 'running' || isRunAllLoading}
             className="w-full bg-purple-600 hover:bg-purple-700 text-white font-medium px-4 py-2.5 rounded-md shadow-sm transition duration-150 ease-in-out disabled:opacity-60 focus:ring-2 focus:ring-purple-400 focus:outline-none dark:focus:ring-purple-700 flex items-center justify-center gap-2"
           >
             {status === 'running' && (

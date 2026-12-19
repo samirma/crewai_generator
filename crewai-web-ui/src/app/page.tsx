@@ -80,10 +80,7 @@ export default function Home() {
     if (initialInstructionCookie) {
       setInitialInput(initialInstructionCookie);
     }
-    const llmModelCookie = getCookie('llmModelSelection');
-    if (llmModelCookie) {
-      setLlmModel(llmModelCookie);
-    }
+    // The saved model is restored by useModels, which also checks it is still offered.
   }, []);
 
   const resetOutputStates = () => {
@@ -232,6 +229,7 @@ export default function Home() {
             <div className="mt-6">
               <GenerationTab
                 isExecutingScript={isExecutingScript}
+                isRunAllLoading={isRunAllLoading}
                 handleMultiStepPhaseExecution={handlePhaseExecution}
                 multiStepPhase_Durations={Object.fromEntries(phases.map(p => [p.id, p.duration]))}
                 phaseData={phaseData}

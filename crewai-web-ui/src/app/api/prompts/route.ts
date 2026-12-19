@@ -4,14 +4,22 @@ import path from 'path';
 
 const promptsFilePath = path.join(process.cwd(), 'public', 'prompts.json');
 
+type SavedPrompt = { title: string; prompt: string };
+
+/** prompts.json is gitignored, so a fresh clone has none: treat a missing file as an empty list. */
+async function readPrompts(): Promise<SavedPrompt[]> {
+  try {
+    return JSON.parse(await fs.readFile(promptsFilePath, 'utf-8'));
+  } catch (error) {
+    if (error instanceof Error && 'code' in error && error.code === 'ENOENT') return [];
+    throw error;
+  }
+}
+
 export async function GET() {
   try {
-    const prompts = await fs.readFile(promptsFilePath, 'utf-8');
-    return NextResponse.json(JSON.parse(prompts));
-  } catch (error) {
-    if (error instanceof Error && 'code' in error && error.code === 'ENOENT') {
-      return NextResponse.json([]);
-    }
+    return NextResponse.json(await readPrompts());
+  } catch {
     return NextResponse.json({ error: 'Failed to read prompts' }, { status: 500 });
   }
 }
@@ -19,7 +27,7 @@ export async function GET() {
 export async function POST(request: Request) {
   try {
     const { title, prompt } = await request.json();
-    const prompts = JSON.parse(await fs.readFile(promptsFilePath, 'utf-8'));
+    const prompts = await readPrompts();
     prompts.push({ title, prompt });
     await fs.writeFile(promptsFilePath, JSON.stringify(prompts, null, 2));
     return NextResponse.json({ success: true });
@@ -31,8 +39,7 @@ export async function POST(request: Request) {
 export async function DELETE(request: Request) {
   try {
     const { title } = await request.json();
-    let prompts = JSON.parse(await fs.readFile(promptsFilePath, 'utf-8'));
-    prompts = prompts.filter((p: { title: string }) => p.title !== title);
+    const prompts = (await readPrompts()).filter(p => p.title !== title);
     await fs.writeFile(promptsFilePath, JSON.stringify(prompts, null, 2));
     return NextResponse.json({ success: true });
   } catch {

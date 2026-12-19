@@ -18,6 +18,7 @@ interface PhaseData {
 
 interface GenerationTabProps {
   isExecutingScript: boolean;
+  isRunAllLoading?: boolean;
   handleMultiStepPhaseExecution: (phase: number) => void;
   multiStepPhase_Durations: Record<number, number | null>;
   phaseData: PhaseData[];
@@ -25,6 +26,7 @@ interface GenerationTabProps {
 
 const GenerationTab = ({
   isExecutingScript,
+  isRunAllLoading = false,
   handleMultiStepPhaseExecution,
   multiStepPhase_Durations,
   phaseData,
@@ -52,6 +54,7 @@ const GenerationTab = ({
               prompt={data.prompt}
               setPrompt={data.setPrompt}
               isExecutingScript={isExecutingScript}
+              isRunAllLoading={isRunAllLoading}
               onRunPhase={() => handleMultiStepPhaseExecution(data.id)}
               duration={multiStepPhase_Durations[data.id]}
               input={data.input}

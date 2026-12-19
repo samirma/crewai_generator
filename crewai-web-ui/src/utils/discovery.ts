@@ -14,8 +14,28 @@ interface DiscoveredServer {
  */
 export async function discoverServers(timeout = 5000): Promise<DiscoveredServer[]> {
   return new Promise((resolve) => {
-    const bonjour = new Bonjour();
     const servers: DiscoveredServer[] = [];
+    let done = false;
+    // Stop searching after `timeout` (finish and bonjour are initialised before this fires).
+    const timer = setTimeout(() => finish(), timeout);
+    const finish = () => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      console.log(`Discovery complete. Found ${servers.length} server(s).`);
+      try {
+        bonjour.destroy();
+      } catch {
+        // socket already closed after an error
+      }
+      resolve(servers);
+    };
+    // Without a callback, bonjour-service rethrows mDNS socket errors (e.g. port 5353 in use),
+    // which would crash the Next server.
+    const bonjour = new Bonjour({}, (err: Error) => {
+      console.error('mDNS discovery error:', err.message);
+      finish();
+    });
 
     console.log('🔍 Searching for published servers on network...');
 
@@ -42,13 +62,6 @@ export async function discoverServers(timeout = 5000): Promise<DiscoveredServer[
         }
       }
     });
-
-    // Set timeout to stop searching
-    setTimeout(() => {
-      console.log(`Discovery complete. Found ${servers.length} server(s).`);
-      bonjour.destroy();
-      resolve(servers);
-    }, timeout);
 
     // Handle browser stop
     browser.on('down', () => {

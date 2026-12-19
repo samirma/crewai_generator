@@ -202,10 +202,8 @@ export function streamDockerLogsToController(
       scriptExecutionDuration,
     };
     enqueue(controlFrame(STREAM_PREFIX.RESULT, JSON.stringify(errorResult)));
-    try {
-      controller.error(err);
-    } catch {
-      // already closed or cancelled by the client
-    }
+    // close(), not controller.error(): erroring the stream discards the queued RESULT frame,
+    // and the client would see a network error instead of the failure details.
+    close();
   });
 }

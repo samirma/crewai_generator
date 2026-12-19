@@ -49,32 +49,30 @@ export const usePhases = (
       return { newPhases: phasesForExecution, success: false };
     }
 
+    // Patch only this phase, both in the caller's snapshot and in React state. Writing the whole
+    // snapshot back would undo phases that ran concurrently and finished after it was taken.
+    const commit = (base: PhaseState[], patch: Partial<PhaseState>): PhaseState[] => {
+      setPhases(prev => prev.map(p => p.id === phaseId ? { ...p, ...patch } : p));
+      return base.map(p => p.id === phaseId ? { ...p, ...patch } : p);
+    };
+
     for (const dep of currentPhase.dependencies) {
       const depState = phasesForExecution.find(p => p.id === dep.id);
       if (!depState || depState.status !== 'completed') {
         const errorMessage = `Cannot run phase ${currentPhase.title} because its dependency ${dep.title} has not completed successfully.`;
         setError(errorMessage);
         // Mark the current phase as failed
-        const finalPhases = phasesForExecution.map(p => p.id === phaseId ? { ...p, status: 'failed' as const } : p);
-        setPhases(finalPhases);
-        return { newPhases: finalPhases, success: false };
+        return { newPhases: commit(phasesForExecution, { status: 'failed' }), success: false };
       }
     }
 
     const fullPromptValue = currentPhase.generateInputPrompt(currentPhase, phasesForExecution, initialInput);
 
-    const updatedPhasesWithInput = phasesForExecution.map(p =>
-      p.id === phaseId ? { ...p, output: '', input: fullPromptValue, status: 'running' as const, tokensPerSecond: null, duration: null } : p
-    );
-    setPhases(updatedPhasesWithInput);
+    const updatedPhasesWithInput = commit(phasesForExecution, { output: '', input: fullPromptValue, status: 'running', tokensPerSecond: null, duration: null });
 
     // Check if aborted before API call
     if (signal?.aborted) {
-      const finalPhases = updatedPhasesWithInput.map(p =>
-        p.id === phaseId ? { ...p, status: 'failed' as const } : p
-      );
-      setPhases(finalPhases);
-      return { newPhases: finalPhases, success: false, isAborted: true };
+      return { newPhases: commit(updatedPhasesWithInput, { status: 'failed' }), success: false, isAborted: true };
     }
 
     const response = await generateApi({
@@ -88,10 +86,7 @@ export const usePhases = (
 
     // Check if aborted after API call
     if (response.isAborted || signal?.aborted) {
-      const finalPhases = updatedPhasesWithInput.map(p =>
-        p.id === phaseId ? { ...p, status: 'failed' as const } : p
-      );
-      setPhases(finalPhases);
+      const finalPhases = commit(updatedPhasesWithInput, { status: 'failed' });
       setError("Execution was cancelled by user.");
       return { newPhases: finalPhases, success: false, isAborted: true };
     }
@@ -100,20 +95,14 @@ export const usePhases = (
 
     if (response.isSuccess) {
       const result = response.result;
-      finalPhases = updatedPhasesWithInput.map(p =>
-        p.id === phaseId ? { ...p, output: result.output, duration: result.duration, tokensPerSecond: result.tokensPerSecond, status: 'completed' as const } : p
-      );
-      setPhases(finalPhases);
+      finalPhases = commit(updatedPhasesWithInput, { output: result.output, duration: result.duration, tokensPerSecond: result.tokensPerSecond, status: 'completed' });
       playLlmSound();
       return { newPhases: finalPhases, success: true }; // --- Return success
     } else {
       const errorMessage = response.errorMessage || "An unknown error occurred.";
       setError(errorMessage);
       console.log("Error executing phase:", errorMessage);
-      finalPhases = updatedPhasesWithInput.map(p =>
-        p.id === phaseId ? { ...p, status: 'failed' as const } : p
-      );
-      setPhases(finalPhases);
+      finalPhases = commit(updatedPhasesWithInput, { status: 'failed' });
       playLlmErrorSound();
       return { newPhases: finalPhases, success: false }; // --- Return failure
     }
@@ -205,7 +194,8 @@ export const usePhases = (
         const phasesWithRunning = currentPhases.map((p) =>
           runningPhaseIds.includes(p.id) ? { ...p, status: 'running' as const } : p
         );
-        setPhases(phasesWithRunning)
+        // Per-row update: other phases may have finished in React state since this snapshot.
+        setPhases(prev => prev.map(p => runningPhaseIds.includes(p.id) ? { ...p, status: 'running' as const } : p));
         currentPhases = phasesWithRunning;
       }
 
@@ -240,12 +230,11 @@ export const usePhases = (
           break;
         }
 
+        // handlePhaseExecution already wrote this phase's row to React state.
         const finishedPhase = newPhases.find((p: PhaseState) => p.id === phaseId);
         if (finishedPhase) {
           currentPhases = currentPhases.map((p: PhaseState) => (p.id === phaseId ? finishedPhase : p));
         }
-
-        setPhases(currentPhases);
 
         pendingPromises.delete(phaseId);
         inProgressPhases.delete(phaseId);
@@ -269,12 +258,26 @@ export const usePhases = (
       }
     }
 
+    // A failure stops scheduling, but phases already in flight still run to completion (or until
+    // Stop aborts them): wait for them so the run stays "loading" and Stop stays available.
+    if (pendingPromises.size > 0) {
+      const settled = await Promise.allSettled(pendingPromises.values());
+      for (const outcome of settled) {
+        if (outcome.status !== 'fulfilled') continue;
+        const { phaseId, newPhases, isAborted: phaseAborted } = outcome.value;
+        if (phaseAborted) isAborted = true;
+        const finishedPhase = newPhases.find((p: PhaseState) => p.id === phaseId);
+        if (finishedPhase) {
+          currentPhases = currentPhases.map((p: PhaseState) => (p.id === phaseId ? finishedPhase : p));
+        }
+      }
+    }
+
     if (isAborted) {
       // Mark only the running phases as failed, leave pending phases as pending
-      currentPhases = currentPhases.map(p =>
-        p.status === 'running' ? { ...p, status: 'failed' as const } : p
-      );
-      setPhases(currentPhases);
+      const runningIds = new Set(currentPhases.filter(p => p.status === 'running').map(p => p.id));
+      currentPhases = currentPhases.map(p => runningIds.has(p.id) ? { ...p, status: 'failed' as const } : p);
+      setPhases(prev => prev.map(p => runningIds.has(p.id) ? { ...p, status: 'failed' as const } : p));
       setError("Execution was cancelled by user.");
     }
 

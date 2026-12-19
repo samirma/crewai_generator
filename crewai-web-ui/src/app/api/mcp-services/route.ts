@@ -184,15 +184,18 @@ export async function POST(request: Request) {
       }
     }
 
+    let commandError: string | undefined;
     try {
-      const { stdout, stderr } = await execAsync(command);
+      const { stderr } = await execAsync(command);
 
       if (stderr && !stderr.includes('Container')) {
         console.warn('Docker compose warning:', stderr);
       }
     } catch (dockerError) {
       console.error('Docker command failed:', dockerError);
-      // Continue to get status even if Docker command failed
+      // Still report the current status, but not as a success.
+      const err = dockerError as { stderr?: string; message?: string };
+      commandError = err.stderr?.trim() || err.message || String(dockerError);
     }
 
     // Wait a moment for the action to take effect
@@ -202,7 +205,8 @@ export async function POST(request: Request) {
     const statuses = await getServiceStatus();
 
     return NextResponse.json({
-      success: true,
+      success: !commandError,
+      ...(commandError ? { error: `docker compose ${action} failed: ${commandError}` } : {}),
       action,
       service: service || 'all',
       services: statuses,

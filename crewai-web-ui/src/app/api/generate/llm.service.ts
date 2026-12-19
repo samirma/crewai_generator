@@ -87,6 +87,8 @@ export async function interactWithLLM(
     ...restParams,
     promptSummary: `${fullPrompt.substring(0, 100)}...`,
   });
+  // Set when the model stopped for a reason other than finishing its answer (token limit).
+  let truncatedReason: string | null = null;
   try {
     if (isCodexResponses) {
       // The Codex backend only supports the Responses API and requires streaming.
@@ -104,6 +106,9 @@ export async function interactWithLLM(
           texts.push(event.text);
         } else if (event.type === 'response.completed') {
           outputTokens = event.response?.usage?.output_tokens ?? 0;
+        } else if (event.type === 'response.incomplete') {
+          truncatedReason = event.response?.incomplete_details?.reason ?? 'incomplete';
+          outputTokens = event.response?.usage?.output_tokens ?? 0;
         } else if (event.type === 'response.failed') {
           throw new Error(`Codex response failed: ${event.response?.error?.message ?? 'unknown error'}`);
         }
@@ -113,6 +118,7 @@ export async function interactWithLLM(
     } else {
       completion = await openai.chat.completions.create(params);
       rawResponse = completion.choices?.[0]?.message?.content ?? '';
+      if (completion.choices?.[0]?.finish_reason === 'length') truncatedReason = 'max_tokens';
     }
     console.log("API call completed.");
     llmResponseText = stripThinkingTags(rawResponse);
@@ -130,10 +136,6 @@ export async function interactWithLLM(
     }
     // Re-throw other errors
     throw error;
-  }
-
-  if (!llmResponseText) {
-    console.error("API call successful but response format is unexpected or content is missing.");
   }
 
   if (runPhase === 9) {
@@ -159,6 +161,15 @@ export async function interactWithLLM(
     console.log('Successfully wrote LLM output (with thinking tags) to llm_output_prompt.txt');
   } catch (error) {
     console.error('Failed to write LLM input/output to files:', error);
+  }
+
+  // Thrown only after the debug files are written, so llm_output_prompt.txt shows what came back.
+  // Without this, an empty or cut-off answer would overwrite the phase's file and count as success.
+  if (truncatedReason) {
+    throw new Error(`LLM output was truncated (${truncatedReason}) after ${completionTokens} tokens; nothing was written. Raise the model's output limit or shorten the prompt.`);
+  }
+  if (!llmResponseText.trim()) {
+    throw new Error('LLM returned an empty response (or only a thinking block); nothing was written.');
   }
 
   return { llmResponseText, generatedScript, duration, tokensPerSecond };

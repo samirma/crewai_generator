@@ -2,16 +2,15 @@ import { NextResponse } from 'next/server';
 import fs from 'fs/promises';
 import path from 'path';
 import * as yaml from 'js-yaml';
-
-const WORKSPACE_DIR = path.join(process.cwd(), '..', 'workspace');
+import { resolveProjectRoot } from '@/utils/projectPaths';
 
 export async function GET(request: Request) {
     const { searchParams } = new URL(request.url);
     const projectName = searchParams.get('project');
 
-    let baseDir = WORKSPACE_DIR;
-    if (projectName) {
-        baseDir = path.join(process.cwd(), '..', 'projects', projectName);
+    const baseDir = resolveProjectRoot(projectName);
+    if (!baseDir) {
+        return NextResponse.json({ error: 'Invalid project name' }, { status: 400 });
     }
 
     const configPath = path.join(baseDir, 'crewai_generated', 'project_config.yaml');

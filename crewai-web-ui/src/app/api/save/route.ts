@@ -19,6 +19,12 @@ export async function POST(req: Request) {
             return NextResponse.json({ error: "Invalid characters in project name. Use only alphanumeric, underscore, and dash." }, { status: 400 });
         }
 
+        // 'default' is how ExecutionContext refers to workspace/ itself; a saved project
+        // with that name would run (and be stopped) as the workspace.
+        if (sanitizedUniqueName === 'default') {
+            return NextResponse.json({ error: "'default' is reserved. Choose another project name." }, { status: 400 });
+        }
+
         const projectRoot = path.resolve(process.cwd(), '..');
         const workspaceDir = path.join(projectRoot, 'workspace');
         const targetDir = path.join(projectRoot, 'projects', sanitizedUniqueName);
